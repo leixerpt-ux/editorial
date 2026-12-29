@@ -48,7 +48,8 @@ Deno.serve(async (req) => {
     const key = Deno.env.get("OPENAI_API_KEY");
     if (!key) return out({ error: "falta_clave" }, 500);
 
-    const { tipo } = await req.json();
+    const body = await req.json();
+    const { tipo } = body;
     const api = (path: string, body: unknown) => fetch("https://api.openai.com/v1/" + path, {
       method: "POST",
       headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
@@ -71,6 +72,38 @@ Deno.serve(async (req) => {
         prompt: "Coloring book page for children: a friendly original little fox in a garden. Thick clean black outlines, pure white background, no gray, no shading, no text.",
         size: "1024x1024",
         quality: "low",
+      });
+      const d = await r.json();
+      if (!r.ok) return out({ error: "openai", detalle: d.error?.message }, 502);
+      return out({ imagen: d.data[0].b64_json });
+    }
+    if (tipo === "plan") {
+      const num = Math.min(40, Math.max(11, Number(body.num) || 12));
+      const limpio = (x: unknown) => String(x ?? "").slice(0, 300);
+      const pedido = \`Crea un libro infantil para colorear con historia. Idea: \${limpio(body.idea)}. Idiomas: \${limpio(body.idiomas)}. Edad: \${limpio(body.edad)}. Exactamente \${num} páginas.
+Personajes originales (nunca de marcas, películas ni series), con identidad propia; una enseñanza que salga de lo que pasa, sin sermón. Nada genérico: si algo suena a cliché, cámbialo antes de responder.
+\${body.juegos ? "Incluye en varias páginas un juego que se resuelva mirando o coloreando el dibujo (contar, buscar, emparejar)." : ""}
+Texto de cada página: máximo 25 palabras por idioma. Responde SOLO con JSON:
+{"titulo":"","subtitulo":"","descripcion":"en el primer idioma","claves":["7 frases"],"personaje":"descripción visual detallada en inglés de los personajes","escena_portada":"en inglés","originalidad":{"nota":0,"observaciones":["qué aún es común"]},"paginas":[{"texto":{"nombre del idioma":"texto"},"escena":"en inglés, sin letras"}]}\`;
+      const r = await api("responses", { model: Deno.env.get("MODELO_TEXTO") || "gpt-6-luna", input: pedido });
+      const d = await r.json();
+      if (!r.ok) return out({ error: "openai", detalle: d.error?.message }, 502);
+      const texto = (d.output ?? []).flatMap((o: any) => o.content ?? []).map((c: any) => c.text ?? "").join("");
+      const plan = JSON.parse(texto.slice(texto.indexOf("{"), texto.lastIndexOf("}") + 1));
+      if (!Array.isArray(plan.paginas) || !plan.paginas.length) return out({ error: "plan_incompleto" }, 502);
+      return out({ plan });
+    }
+    if (tipo === "dibujo") {
+      const estilo = body.portada
+        ? "Colorful children's book cover illustration, vivid, leave calm space at the top. No text or letters."
+        : "Coloring book page for children. Thick clean black outlines only, pure white background, no gray, no shading, no fill, no text or letters.";
+      const r = await api("images/generations", {
+        model: Deno.env.get("MODELO_IMAGEN") || "gpt-image-2.6-flare",
+        prompt: \`\${estilo} Characters (keep identical on every page): \${String(body.personaje).slice(0, 1500)}. Scene: \${String(body.escena).slice(0, 800)}\`,
+        size: Deno.env.get("TAMANO_IMAGEN") || "2048x2560",
+        quality: "medium",
+        output_format: "jpeg",
+        output_compression: 92,
       });
       const d = await r.json();
       if (!r.ok) return out({ error: "openai", detalle: d.error?.message }, 502);
@@ -132,7 +165,7 @@ const badge=(ok,a='Conectado',b='No conectado')=>`<span class="${ok?'ok':'no'}">
 const view=()=>location.hash.slice(1);
 
 function home(){
- return `<h1>Configurar mi negocio</h1>
+ return `<a class="b" href="#libros">📚 MIS LIBROS</a><h1>Configurar mi negocio</h1>
  <div class="card"><b>Progreso: ${pct()}%</b><div class="bar"><i style="width:${pct()}%"></i></div>
  <p>GitHub: ${badge(S.ok.github)}<br>Base de datos: ${badge(S.ok.db,'Conectada','No conectada')}<br>IA de textos: ${badge(S.ok.texto,'Conectada','No conectada')}<br>IA de imágenes: ${badge(S.ok.imagen,'Conectada','No conectada')}<br>Almacenamiento: ${badge(S.ok.almacen)}<br>Amazon KDP: <span class="m">🕓 ${nDone('kdp')===SV.kdp.steps().length?'Preparado, publicación asistida':'Pendiente, publicación asistida'}</span></p><small>Sigue el orden de arriba abajo.</small></div>
  ${Object.entries(SV).map(([id,s])=>`<div class="card"><h2>${s.n}</h2><p>${s.para}</p><p class="m">Por qué: ${s.why}</p>
@@ -142,7 +175,7 @@ function home(){
  <button class="s" data-a="info" data-id="${id}">VER INSTRUCCIONES</button>
  ${s.test?`<button class="s" data-a="test" data-id="${id}">PROBAR CONEXIÓN</button><div id="r-${id}"></div>`:''}</div>`).join('')}
  <div class="card"><h2>📲 Instalar en tu iPhone</h2><ol><li>Abre tu enlace en Safari.</li><li>Toca Compartir.</li><li>Elige “Añadir a pantalla de inicio”.</li></ol></div>
- <small>Etapa 1: configuración. La creación de libros y el PDF todavía no están incluidos.</small>`;
+ <small>La publicación en KDP la haces tú con los PDF.</small>`;
 }
 const field=(k,label,ph,type='text')=>`<label>${label}<input data-k="${k}" type="${type}" value="${esc(c()[k])}" placeholder="${ph}" autocapitalize="none" autocorrect="off" spellcheck="false"></label>`;
 function extra(x){
@@ -164,6 +197,7 @@ function wizard(id){
 }
 function render(){
  const y=scrollY,v=view();
+ if(v.startsWith('libro')){pantalla(v).then(()=>scrollTo(0,y)).catch(e=>{$('#app').textContent='Error: '+e.message});return}
  $('#app').innerHTML=SV[v]?wizard(v):home();
  scrollTo(0,y);
 }
@@ -251,6 +285,7 @@ document.addEventListener('change',e=>{const k=e.target.dataset?.k;if(k&&!setKey
 function show(h){const d=$('#dlg');d.innerHTML=h+'<button data-a="close">Entendido</button>';d.showModal();d.scrollTop=0}
 function help(){
  const v=view(),s=SV[v];
+ if(v.startsWith('libro'))return show('<h2>Crear un libro</h2><ol><li>La primera vez, haz “Actualizar para crear libros”.</li><li>Escribe la idea y toca CREAR HISTORIA.</li><li>Dibuja, revisa y aprueba cada página.</li><li>Dibuja la portada.</li><li>Crea los dos PDF y guárdalos en Archivos.</li></ol>');
  if(!s){const next=Object.keys(SV).find(id=>nDone(id)<SV[id].steps().length||(SV[id].test&&!S.ok[id]));
   return show(next?`<h2>Tu siguiente paso</h2><p>Abre <b>${SV[next].n}</b> y sigue los pasos en orden.</p><a class="b s" href="#${next}" data-a="close">IR AHORA</a>`:'<h2>Todo listo</h2><p>La configuración está completa.</p>')}
  const st=s.steps(),i=st.findIndex((_,i)=>!S.done[v+i]);
@@ -276,6 +311,7 @@ document.addEventListener('click',async e=>{
   }catch(err){box.innerHTML=`<p class="no">❌ ${esc(err.message)}</p><p>${esc(err.porque)} ${esc(err.como)}</p>`}
  }
 });
+addEventListener('load',()=>{if(view().startsWith('libro'))render()});
 addEventListener('hashchange',()=>{if($('#dlg').open)$('#dlg').close();render();scrollTo(0,0)});
-render();
+if(!view().startsWith('libro'))render();
 if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
