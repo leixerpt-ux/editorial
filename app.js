@@ -5,115 +5,10 @@ const save=()=>{try{localStorage.setItem(K,JSON.stringify(S))}catch(e){}};
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
-const SQL=`create table if not exists public.libros (
-  id uuid primary key default gen_random_uuid(),
-  propietario uuid not null default auth.uid(),
-  titulo text not null,
-  datos jsonb not null default '{}',
-  creado timestamptz not null default now()
-);
-alter table public.libros enable row level security;
-drop policy if exists "solo mis libros" on public.libros;
-create policy "solo mis libros" on public.libros for all to authenticated
-  using (propietario = auth.uid()) with check (propietario = auth.uid());
-grant select, insert, update, delete on public.libros to authenticated;
-insert into storage.buckets (id, name, public) values ('libros','libros',false)
-  on conflict (id) do nothing;
-create or replace function public.estado_editorial() returns json
-language sql security definer set search_path = '' as $$
-  select json_build_object(
-    'tabla', to_regclass('public.libros') is not null,
-    'almacen', exists(select 1 from storage.buckets where id = 'libros'));
-$$;
-grant execute on function public.estado_editorial() to anon, authenticated;`;
-
-const FN=`const cors = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
-const out = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
-
-Deno.serve(async (req) => {
-  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
-  try {
-    const u = await fetch(Deno.env.get("SUPABASE_URL") + "/auth/v1/user", {
-      headers: { Authorization: req.headers.get("authorization") ?? "", apikey: req.headers.get("apikey") ?? "" },
-    });
-    const user = u.ok ? await u.json() : null;
-    const owner = (Deno.env.get("OWNER_EMAIL") ?? "").trim().toLowerCase();
-    if (!owner) return out({ error: "falta_owner" }, 500);
-    if (!user || user.email?.toLowerCase() !== owner) return out({ error: "no_autorizado" }, 403);
-    const key = Deno.env.get("OPENAI_API_KEY");
-    if (!key) return out({ error: "falta_clave" }, 500);
-
-    const body = await req.json();
-    const { tipo } = body;
-    const api = (path: string, body: unknown) => fetch("https://api.openai.com/v1/" + path, {
-      method: "POST",
-      headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-
-    if (tipo === "texto") {
-      const r = await api("responses", {
-        model: Deno.env.get("MODELO_TEXTO") || "gpt-6-luna",
-        input: "Escribe en dos frases el inicio de un cuento infantil original, en español y luego en inglés.",
-      });
-      const d = await r.json();
-      if (!r.ok) return out({ error: "openai", detalle: d.error?.message }, 502);
-      const texto = (d.output ?? []).flatMap((o: any) => o.content ?? []).map((c: any) => c.text ?? "").join("");
-      return out({ texto });
-    }
-    if (tipo === "imagen") {
-      const r = await api("images/generations", {
-        model: Deno.env.get("MODELO_IMAGEN") || "gpt-image-2.6-flare",
-        prompt: "Coloring book page for children: a friendly original little fox in a garden. Thick clean black outlines, pure white background, no gray, no shading, no text.",
-        size: "1024x1024",
-        quality: "low",
-      });
-      const d = await r.json();
-      if (!r.ok) return out({ error: "openai", detalle: d.error?.message }, 502);
-      return out({ imagen: d.data[0].b64_json });
-    }
-    if (tipo === "plan") {
-      const num = Math.min(40, Math.max(11, Number(body.num) || 12));
-      const limpio = (x: unknown) => String(x ?? "").slice(0, 300);
-      const pedido = \`Crea un libro infantil para colorear con historia. Idea: \${limpio(body.idea)}. Idiomas: \${limpio(body.idiomas)}. Edad: \${limpio(body.edad)}. Exactamente \${num} páginas.
-Personajes originales (nunca de marcas, películas ni series), con identidad propia; una enseñanza que salga de lo que pasa, sin sermón. Nada genérico: si algo suena a cliché, cámbialo antes de responder.
-\${body.juegos ? "Incluye en varias páginas un juego que se resuelva mirando o coloreando el dibujo (contar, buscar, emparejar)." : ""}
-Texto de cada página: máximo 25 palabras por idioma. Responde SOLO con JSON:
-{"titulo":"","subtitulo":"","descripcion":"en el primer idioma","claves":["7 frases"],"personaje":"descripción visual detallada en inglés de los personajes","escena_portada":"en inglés","originalidad":{"nota":0,"observaciones":["qué aún es común"]},"paginas":[{"texto":{"nombre del idioma":"texto"},"escena":"en inglés, sin letras"}]}\`;
-      const r = await api("responses", { model: Deno.env.get("MODELO_TEXTO") || "gpt-6-luna", input: pedido });
-      const d = await r.json();
-      if (!r.ok) return out({ error: "openai", detalle: d.error?.message }, 502);
-      const texto = (d.output ?? []).flatMap((o: any) => o.content ?? []).map((c: any) => c.text ?? "").join("");
-      const plan = JSON.parse(texto.slice(texto.indexOf("{"), texto.lastIndexOf("}") + 1));
-      if (!Array.isArray(plan.paginas) || !plan.paginas.length) return out({ error: "plan_incompleto" }, 502);
-      return out({ plan });
-    }
-    if (tipo === "dibujo") {
-      const estilo = body.portada
-        ? "Colorful children's book cover illustration, vivid, leave calm space at the top. No text or letters."
-        : "Coloring book page for children. Thick clean black outlines only, pure white background, no gray, no shading, no fill, no text or letters.";
-      const r = await api("images/generations", {
-        model: Deno.env.get("MODELO_IMAGEN") || "gpt-image-2.6-flare",
-        prompt: \`\${estilo} Characters (keep identical on every page): \${String(body.personaje).slice(0, 1500)}. Scene: \${String(body.escena).slice(0, 800)}\`,
-        size: Deno.env.get("TAMANO_IMAGEN") || "2048x2560",
-        quality: "medium",
-        output_format: "jpeg",
-        output_compression: 92,
-      });
-      const d = await r.json();
-      if (!r.ok) return out({ error: "openai", detalle: d.error?.message }, 502);
-      return out({ imagen: d.data[0].b64_json });
-    }
-    return out({ error: "tipo_desconocido" }, 400);
-  } catch (e) {
-    return out({ error: "interno", detalle: String(e) }, 500);
-  }
-});`;
+// La función y el SQL viven en archivos propios; se precargan para poder copiarlos en iPhone
+let SQL='',FN='';
+const cargar=(f,ok)=>fetch(f).then(r=>r.ok?r.text():'').then(ok).catch(()=>{});
+cargar('esquema.sql',t=>SQL=t);cargar('funcion-ia.ts',t=>FN=t);
 
 const c=()=>S.cfg;
 const pid=()=>{const m=/^https:\/\/([a-z0-9]+)\.supabase\.co$/.exec(c().url||'');return m?m[1]:'_'};
@@ -268,6 +163,7 @@ async function runTest(id,btn){
 }
 async function copy(x,btn){
  const t=x==='sql'?SQL:FN;
+ if(!t){btn.textContent='Aún cargando. Toca otra vez';cargar('esquema.sql',v=>SQL=v);cargar('funcion-ia.ts',v=>FN=v);return}
  try{await navigator.clipboard.writeText(t);btn.textContent='✅ Copiado. Ahora pégalo'}
  catch(e){const p=$('#p-'+x);p.textContent=t;p.style.cssText='display:block;overflow:auto;max-height:240px;font-size:12px';btn.textContent='Mantén pulsado el texto y cópialo todo'}
 }
@@ -285,7 +181,7 @@ document.addEventListener('change',e=>{const k=e.target.dataset?.k;if(k&&!setKey
 function show(h){const d=$('#dlg');d.innerHTML=h+'<button data-a="close">Entendido</button>';d.showModal();d.scrollTop=0}
 function help(){
  const v=view(),s=SV[v];
- if(v.startsWith('libro'))return show('<h2>Crear un libro</h2><ol><li>La primera vez, haz “Actualizar para crear libros”.</li><li>Escribe la idea y toca CREAR HISTORIA.</li><li>Dibuja, revisa y aprueba cada página.</li><li>Dibuja la portada.</li><li>Crea los dos PDF y guárdalos en Archivos.</li></ol>');
+ if(v.startsWith('libro'))return show('<h2>Crear un libro</h2><ol><li>La primera vez, haz “Actualizar Supabase”.</li><li>Escribe la idea y toca CREAR HISTORIA.</li><li>Dibuja, revisa y aprueba cada página.</li><li>Dibuja la portada.</li><li>Elige el formato, crea los dos PDF, revisa la vista previa y guárdalos.</li></ol>');
  if(!s){const next=Object.keys(SV).find(id=>nDone(id)<SV[id].steps().length||(SV[id].test&&!S.ok[id]));
   return show(next?`<h2>Tu siguiente paso</h2><p>Abre <b>${SV[next].n}</b> y sigue los pasos en orden.</p><a class="b s" href="#${next}" data-a="close">IR AHORA</a>`:'<h2>Todo listo</h2><p>La configuración está completa.</p>')}
  const st=s.steps(),i=st.findIndex((_,i)=>!S.done[v+i]);
