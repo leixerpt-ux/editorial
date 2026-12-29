@@ -210,4 +210,6 @@ document.addEventListener('click',async e=>{
 addEventListener('load',()=>{if(view().startsWith('libro'))render()});
 addEventListener('hashchange',()=>{if($('#dlg').open)$('#dlg').close();render();scrollTo(0,0)});
 if(!view().startsWith('libro'))render();
-if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+if('serviceWorker'in navigator){const habia=!!navigator.serviceWorker.controller;
+ navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(r=>document.addEventListener('visibilitychange',()=>{if(!document.hidden)r.update().catch(()=>{})})).catch(()=>{});
+ navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!habia||document.querySelector('.aviso-ver'))return;const b=document.createElement('button');b.className='aviso-ver';b.textContent='Hay una versión nueva · Actualizar';b.onclick=()=>location.reload();document.body.append(b)})}

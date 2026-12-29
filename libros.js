@@ -80,15 +80,18 @@ async function verSaldo(){
 const lim=()=>S.lim??40, usados=()=>S.usados??0;
 async function dibujar(b,p){ // p = página, o null para la portada
  if(usados()>=lim())throw new Error('Llegaste a tu límite de dibujos. Súbelo en Mis libros si quieres continuar.');
- const d=await funcion({tipo:'dibujo',portada:!p,personaje:b.personaje,escena:p?p.escena:b.escena_portada,estilo:b.estilo,edad:b.edad,tamano:fmt(b)[2]});
+ const d=await funcion({tipo:'dibujo',portada:!p,personaje:b.personaje,escena:p?p.escena:b.escena_portada,estilo:b.estilo,edad:b.edad,tamano:fmt(b)[2],libro:b.id});
  S.usados=usados()+1;save();
  const blob=await(await fetch('data:image/jpeg;base64,'+d.imagen)).blob();
  const n=corto(); // nombre nuevo: otro teléfono nunca muestra la imagen vieja
  const ok=await guardarImg(b,n,blob);
+ (b.imagenes??={})[n]={fecha:hoy(),modelo:d.modelo||'',descripcion:p?p.escena:b.escena_portada,pagina:p?b.paginas.indexOf(p)+1:'portada'};
  if(p){p.img=n;p.aprobado=false}else b.portadaImg=n;
  cambiado(b);return await guardar(b)&&ok;
 }
-const cambiado=b=>{delete b.pdf;delete b.listo;delete archivos[b.id]};
+const cambiado=b=>{delete b.pdf;delete b.listo;delete b.val;delete archivos[b.id];quitar(`pdf:${b.id}/interior.pdf`);quitar(`pdf:${b.id}/portada.pdf`)};
+function compartir(blob,n){const f=new File([blob],n,{type:blob.type});
+ if(navigator.canShare?.({files:[f]}))navigator.share({files:[f]}).catch(()=>{});else{const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=n;a.click()}}
 
 /* ---------- Pantallas ---------- */
 let ocupado=false,aviso='',archivos={},urls=[],cola=Promise.resolve(),sincronizado=false;
@@ -104,72 +107,44 @@ const op=(v,t,s)=>`<option value="${esc(v)}" ${v===s?'selected':''}>${esc(t)}</o
 const sel=(id,l,o,at='')=>`<label>${l}<select id="${id}" ${at}>${o}</select></label>`;
 const campo=(k,l,val,filas=2,at='')=>`<label>${l}<textarea data-e="${k}" ${at} rows="${filas}" spellcheck="true">${esc(val)}</textarea></label>`;
 
+let pest='contenido',detener=false;
+const PEST=[['contenido','Contenido'],['dibujos','Dibujos'],['diseno','Diseño'],['pdf','PDF']];
 async function pantalla(v){
  const app=$('#app');
- if(!S.ses){app.innerHTML=`<a class="b s" href="#">← Volver</a><div class="card"><h2>Primero entra con tu usuario</h2><p>Paso 6 de IA de textos.</p><a class="b" href="#texto">IR A ENTRAR</a></div>`;return}
- if(v==='libros'){
-  if(!sincronizado){sincronizado=true;sincronizar().then(()=>{if(view()==='libros'&&!document.activeElement?.matches('input,select,textarea')&&!$('#idea')?.value)pantalla(v)}).catch(()=>{sincronizado=false})}
-  const bs=await todos(),ks=new Set(await llaves()),s=await verSaldo();if(s!=null)saldo=s;
-  if(view()!==v)return;
-  app.innerHTML=`<a class="b s" href="#">← Volver</a><h1>Mis libros</h1>
-  <p>Créditos: <b>${saldo??'sin activar'}</b>${saldo!=null?' · historia 2, dibujo 5':''}</p>
-  <p role="status">${esc(aviso)}</p>
-  ${bs.map(b=>`<div class="card"><h2>${esc(b.titulo)}</h2><p><b>${estado(b,n=>ks.has(`img:${b.id}/${n}`))}</b></p><p class="m">${b.paginas.filter(p=>p.aprobado).length}/${b.paginas.length} aprobados · ${new Date(b.actualizado).toLocaleDateString('es')}${ks.has('pend:'+b.id)?' · ⚠️ solo en este teléfono':''}</p>
-  <a class="b" href="#libro/${b.id}">ABRIR</a><button class="s" data-l="duplicar" data-id="${b.id}">DUPLICAR</button><button class="s" data-l="borrar" data-id="${b.id}">ELIMINAR</button></div>`).join('')}
-  <div class="card"><h2>➕ Libro nuevo</h2>
-  <label>Idea<input id="idea" placeholder="Camiones que hacen carreras de noche"></label>
-  <label>Idiomas<input id="idiomas" value="español, inglés"></label>
-  <label>Edad<input id="edad" value="4 a 8 años"></label>
-  <label>Dibujos (mínimo 11)<input id="num" type="number" inputmode="numeric" value="12" min="11" max="40"></label>
-  ${sel('estilo','Estilo',ESTILOS.map(e=>op(e,e)).join(''))}
-  ${sel('formato','Tamaño (pulgadas)',Object.keys(FORMATOS).map(f=>op(f,f.replace('x',' × '))).join(''))}
-  <label><input id="juegos" type="checkbox" style="width:auto"> Con juegos de aprendizaje</label>
-  <button data-l="crear">CREAR HISTORIA (gasta saldo)</button></div>
-  <div class="card"><button class="s" data-l="recuperar">RECUPERAR DE LA NUBE</button></div>
-  <div class="card"><h2>Actualizar Supabase (una vez)</h2>
-  <p>1. Copia el SQL, pégalo en el editor y toca <b>Run</b>.</p>
-  <button data-l="copiarsql">📋 COPIAR SQL</button><a class="b s" target="_blank" rel="noopener" href="${dash('sql/new')}">Abrir editor SQL</a>
-  <p>2. Copia la función, abre <b>editorial-ia → Code</b>, borra todo, pega y toca <b>Deploy updates</b>.</p>
-  <button data-l="copiarfn">📋 COPIAR FUNCIÓN</button><a class="b s" target="_blank" rel="noopener" href="${dash('functions/editorial-ia/code')}">Abrir mi función</a></div>
-  <div class="card"><h2>Límite de gasto</h2><p>Dibujos pedidos: ${usados()} de ${lim()}</p><label>Máximo de dibujos<input id="lim" type="number" inputmode="numeric" value="${lim()}"></label></div>`;
-  aviso='';return;
- }
+ if(!S.ses){app.innerHTML=`<div class="card"><h2>Primero entra con tu usuario</h2><a class="b" href="#texto">Entrar</a></div>`;return}
  const b=await leer(v.split('/')[1]);
  if(view()!==v)return;
- if(!b){app.innerHTML='<a class="b s" href="#libros">← Volver</a><p>No encontré ese libro.</p>';return}
+ if(!b){app.innerHTML='<a class="b s" href="#libros">← Biblioteca</a><p>No encontré ese libro.</p>';return}
  const imgs=await Promise.all([b.portadaImg,...b.paginas.map(p=>p.img)].map(n=>leerImg(b,n)));
  if(view()!==v)return;
  urls.forEach(URL.revokeObjectURL);urls=[];
  const pic=x=>{if(!x)return'';const u=URL.createObjectURL(x);urls.push(u);return `<img class="test" alt="Dibujo" src="${u}">`};
  const listo=b.paginas.every(p=>p.aprobado)&&imgs[0]&&b.paginas.every((_,i)=>imgs[i+1]);
  const a=archivos[b.id];
- app.innerHTML=`<a class="b s" href="#libros">← Volver</a><h1>${esc(b.titulo)}</h1>
- <p role="status" class="ok">${esc(aviso)}</p>
- <div class="card"><h2>Detector de genérico</h2><p>Originalidad: <b>${esc(b.originalidad?.nota??'?')}/10</b></p><p>${esc([].concat(b.originalidad?.observaciones||[]).join(' · '))}</p><p class="m">Es la opinión de la IA, no una garantía.</p></div>
- <div class="card"><h2>Título y descripción</h2><p class="m">Los cambios se guardan solos al salir de cada casilla.</p>
- ${campo('titulo','Título',b.titulo)}${campo('subtitulo','Subtítulo',b.subtitulo)}${campo('descripcion','Descripción',b.descripcion,5)}
- ${campo('claves','Palabras clave (una por línea)',(b.claves||[]).join('\n'),5)}${campo('categorias','Categorías sugeridas (una por línea)',(b.categorias||[]).join('\n'),3)}</div>
- <div class="card"><h2>Portada</h2>${pic(imgs[0])}${campo('escena_portada','Qué se ve en la portada',b.escena_portada,3)}<button data-l="dibujar" data-n="portada">${imgs[0]?'RECHAZAR Y REPETIR':'DIBUJAR PORTADA'}</button></div>
- <div class="card"><button data-l="faltan">DIBUJAR LAS PÁGINAS QUE FALTAN</button><p class="m">Uno por uno. No cierres la app.</p></div>
- ${b.paginas.map((p,i)=>`<div class="card ${p.aprobado?'done':''}"><h2>Página ${i+1}</h2>${Object.entries(p.texto).map(([k,t])=>campo('texto',esc(k),t,3,`data-i="${i}" data-k="${esc(k)}"`)).join('')}
- ${pic(imgs[i+1])}${campo('escena','Qué se dibuja',p.escena,2,`data-i="${i}"`)}
- <button class="s" data-l="dibujar" data-n="${i}">${imgs[i+1]?'RECHAZAR Y REPETIR':'DIBUJAR'}</button>
- ${imgs[i+1]?`<button data-l="aprobar" data-n="${i}">${p.aprobado?'✅ Aprobada (tocar para quitar)':'APROBAR'}</button>`:''}
- <div style="display:flex;gap:8px"><button class="s" data-l="subir" data-n="${i}">▲ Subir</button><button class="s" data-l="bajarp" data-n="${i}">▼ Bajar</button><button class="s" data-l="quitarp" data-n="${i}">Quitar</button></div></div>`).join('')}
- <button class="s" data-l="anadir">➕ AÑADIR PÁGINA</button>
- <div class="card"><h2>Formato de impresión</h2>
- ${sel('formato','Tamaño (pulgadas)',Object.keys(FORMATOS).map(f=>op(f,f.replace('x',' × '),b.formato)).join(''),'data-e="formato"')}
- ${sel('papel','Papel (interior en blanco y negro)',Object.entries(PAPELES).map(([k,[n]])=>op(k,n,b.papel)).join(''),'data-e="papel"')}
- <p>Páginas: ${nPag(b)} · Lomo: ${(nPag(b)*PAPELES[b.papel][1]).toFixed(3)} in · Sin sangrado interior</p>
- <p class="m">Idiomas: ${esc(Object.keys(b.paginas[0]?.texto||{}).join(', '))} · Edad: ${esc(b.edad||'')}</p></div>
- <div class="card"><h2>PDF para KDP</h2>${listo?`<label>Nombre de autor<input id="autor" value="${esc(S.autor||'')}"></label>
- <button data-l="crearpdf">CREAR Y REVISAR LOS 2 PDF</button>
- ${a?`${a.errores.map(e=>`<p class="no">❌ ${esc(e)}</p>`).join('')}${a.avisos.map(e=>`<p>⚠️ ${esc(e)}</p>`).join('')}
- <p><b>Vista previa</b></p><div style="display:flex;gap:6px;overflow-x:auto">${a.vista.map(u=>`<img alt="Vista previa" src="${u}" style="height:170px;border:1px solid #888">`).join('')}</div>
- ${a.errores.length?'<p class="no">Corrige lo marcado y créalos otra vez.</p>':`<p class="ok">✅ Revisión automática superada</p><button data-l="bajar" data-n="interior.pdf">⬇️ GUARDAR INTERIOR</button><button data-l="bajar" data-n="portada.pdf">⬇️ GUARDAR PORTADA</button>`}`:''}
- ${b.pdf?`<button class="s" data-l="listo">${b.listo?'✅ Preparado para publicar':'Ya revisé en KDP: marcar como preparado'}</button>`:''}`:'<p>Dibuja la portada y aprueba todas las páginas.</p>'}</div>
- <div class="card"><h2>Publicar en KDP (lo haces tú)</h2>${[['Título',b.titulo],['Subtítulo',b.subtitulo],['Descripción',b.descripcion],['Palabras clave',(b.claves||[]).join('\n')]].map(([n],i)=>`<button class="s" data-l="copiar" data-n="${i}">COPIAR ${n.toUpperCase()}</button>`).join('')}
- <a class="b" target="_blank" rel="noopener" href="https://kdp.amazon.com/bookshelf">ABRIR KDP</a><a class="b s" target="_blank" rel="noopener" href="https://kdp.amazon.com/en_US/help">Ayuda oficial</a><p class="m">Declara que el texto y las imágenes se generaron con IA.</p></div>`;
+ const chips=`<div class="chips">${b.paginas.map((_,i)=>`<button class="s" data-l="pagina" data-n="${i}" aria-label="Ir a la página ${i+1}">${i+1}</button>`).join('')}</div>`;
+ const meta=m=>{const x=b.imagenes?.[m];return x?`<p class="m">${new Date(x.fecha).toLocaleDateString('es')}${x.modelo?' · '+esc(x.modelo):''}</p>`:''};
+ const acciones=(img,n)=>`<button class="s" data-l="dibujar" data-n="${n}">${img?'Rechazar y repetir':'Dibujar'}</button>${img?`<div class="fila"><button class="s" data-l="descargar" data-n="${n}">Descargar</button></div>`:''}`;
+ const vistas={
+  contenido:()=>`${chips}<div class="card">${campo('titulo','Título',b.titulo)}${campo('subtitulo','Subtítulo',b.subtitulo)}${campo('descripcion','Descripción',b.descripcion,5)}${campo('claves','Palabras clave (una por línea)',(b.claves||[]).join('\n'),5)}${campo('categorias','Categorías (una por línea)',(b.categorias||[]).join('\n'),3)}</div>
+   ${b.paginas.map((p,i)=>`<div class="card" id="pg${i}"><h2>Página ${i+1}</h2>${Object.entries(p.texto).map(([k,t])=>campo('texto',esc(k),t,3,`data-i="${i}" data-k="${esc(k)}"`)).join('')}${campo('escena','Qué se dibuja',p.escena,2,`data-i="${i}"`)}
+   <div class="fila"><button class="s" data-l="subir" data-n="${i}">▲ Subir</button><button class="s" data-l="bajarp" data-n="${i}">▼ Bajar</button><button class="s" data-l="quitarp" data-n="${i}">Quitar</button></div></div>`).join('')}
+   <button class="s" data-l="anadir">Añadir página</button><button data-l="revisado">${b.revisado?'✅ Texto revisado':'Marcar texto como revisado'}</button>`,
+  dibujos:()=>`${chips}<div class="card"><button data-l="faltan">Dibujar las que faltan (5 créditos cada una)</button><button class="s" data-l="detener">Detener después del actual</button></div>
+   <div class="card"><h2>Portada</h2>${pic(imgs[0])}${meta(b.portadaImg)}${campo('escena_portada','Qué se ve',b.escena_portada,3)}${acciones(imgs[0],'portada')}</div>
+   ${b.paginas.map((p,i)=>`<div class="card ${p.aprobado?'done':''}" id="pg${i}"><h2>Página ${i+1}</h2><p class="m">${esc(Object.values(p.texto)[0]||'')}</p>${pic(imgs[i+1])}${meta(p.img)}${acciones(imgs[i+1],i)}
+   ${imgs[i+1]?`<button data-l="aprobar" data-n="${i}">${p.aprobado?'✅ Aprobada':'Aprobar'}</button><label class="m">Mover este dibujo a<select data-e="reasignar" data-i="${i}"><option value="">Elegir página…</option>${b.paginas.map((_,j)=>j===i?'':`<option value="${j}">Página ${j+1} (se intercambian)</option>`).join('')}</select></label>`:''}</div>`).join('')}`,
+  diseno:()=>`<div class="card">${sel('formato','Tamaño (pulgadas)',Object.keys(FORMATOS).map(f=>op(f,f.replace('x',' × '),b.formato)).join(''),'data-e="formato"')}${sel('papel','Papel (interior blanco y negro)',Object.entries(PAPELES).map(([k,[n]])=>op(k,n,b.papel)).join(''),'data-e="papel"')}
+   ${sel('estiloL','Estilo de los próximos dibujos',ESTILOS.map(e=>op(e,e,b.estilo)).join(''),'data-e="estilo"')}${campo('personaje','Referencia de personaje (en inglés)',b.personaje,4)}
+   <p class="m">${nPag(b)} páginas · lomo ${(nPag(b)*PAPELES[b.papel][1]).toFixed(3)} in · sin sangrado interior</p></div>
+   <div class="card"><h2>Detector de genérico</h2><p>Originalidad: <b>${esc(b.originalidad?.nota??'?')}/10</b></p><p>${esc([].concat(b.originalidad?.observaciones||[]).join(' · '))}</p><p class="m">Opinión de la IA, no una garantía.</p></div>`,
+  pdf:()=>`<div class="card">${listo?`<label>Nombre de autor<input id="autor" value="${esc(S.autor||'')}"></label><button data-l="crearpdf">Crear y revisar los 2 PDF</button>
+   ${a?`${a.errores.map(e=>`<p class="no">❌ ${esc(e)}</p>`).join('')}${a.avisos.map(e=>`<p>⚠️ ${esc(e)}</p>`).join('')}<div style="display:flex;gap:6px;overflow-x:auto">${a.vista.map(u=>`<img alt="Vista previa" src="${u}" style="height:200px;border:1px solid var(--linea)">`).join('')}</div>
+   ${a.errores.length?'<p class="no">No está listo para imprimir. Corrige lo marcado.</p>':`<p class="ok">${a.avisos.length?'Validado con advertencias':'✅ Validado'}</p><button data-l="bajar" data-n="interior.pdf">Guardar interior</button><button data-l="bajar" data-n="portada.pdf">Guardar portada</button>`}`:''}
+   ${b.pdf?`<button class="s" data-l="listo">${b.listo?'✅ Preparado para publicar':'Ya revisé en KDP: marcar preparado'}</button>`:''}`:'<p>Dibuja la portada y aprueba todas las páginas.</p>'}</div>
+   <div class="card"><h2>Datos para KDP</h2>${['Título','Subtítulo','Descripción','Palabras clave'].map((n,i)=>`<button class="s" data-l="copiar" data-n="${i}">Copiar ${n.toLowerCase()}</button>`).join('')}<a class="b" target="_blank" rel="noopener" href="https://kdp.amazon.com/bookshelf">Abrir KDP</a><p class="m">Declara que el texto y las imágenes se generaron con IA.</p></div>`
+ };
+ app.innerHTML=`<a href="#libros" class="m">← Biblioteca</a><h1>${esc(b.titulo)}</h1><p role="status" class="ok">${esc(aviso)}</p>
+ <div class="pest" role="tablist">${PEST.map(([k,t])=>`<button role="tab" aria-selected="${k===pest}" data-l="pest" data-n="${k}">${t}</button>`).join('')}</div>${vistas[pest]()}`;
  aviso='';
 }
 
@@ -269,22 +244,27 @@ document.addEventListener('change',e=>{
  if(el.id==='autor'){S.autor=el.value.trim();save();const id=v.split('/')[1];delete archivos[id];return}
  const k=el.dataset.e;if(!k||!v.startsWith('libro/'))return;
  const{i,k:idioma}=el.dataset,val=el.value;
+ const estadoG=t=>{const s=$('[role=status]');if(s)s.textContent=t};estadoG('Guardando…');
  cola=cola.then(async()=>{ // en cola para no pisar cambios
   const b=await leer(v.split('/')[1]);if(!b)return;
-  if(k==='texto'){b.paginas[i].texto[idioma]=val;b.paginas[i].aprobado=false}
+  if(k==='reasignar'){if(val==='')return;const A=b.paginas[i],B=b.paginas[val];[A.img,B.img]=[B.img,A.img];A.aprobado=B.aprobado=false}
+  else if(k==='texto'){b.paginas[i].texto[idioma]=val;b.paginas[i].aprobado=false;b.revisado=false}
   else if(k==='escena')b.paginas[i].escena=val;
   else if(k==='claves'||k==='categorias')b[k]=val.split('\n').map(s=>s.trim()).filter(Boolean);
   else b[k]=val;
   cambiado(b);const ok=await guardar(b);
-  const s=$('[role=status]');if(s)s.textContent=ok?'Guardado ✓':'Guardado solo en este teléfono.';
-  if(k==='formato'||k==='papel')await pantalla(v);
- }).catch(err=>show(`<h2>No se guardó</h2><p>${esc(err.message)}</p>`));
+  estadoG(ok?'Guardado ✓':'Guardado solo en este teléfono.');
+  if(['formato','papel','reasignar'].includes(k))await render();
+ }).catch(err=>estadoG('Error al guardar.')||show(`<h2>No se guardó</h2><p>${esc(err.message)}</p>`));
 });
 document.addEventListener('click',async e=>{
  const el=e.target.closest('[data-l]');if(!el)return;const{l,n}=el.dataset,v=view(),id=el.dataset.id||v.split('/')[1];
  if(l==='copiarfn'||l==='copiarsql'){copy(l==='copiarfn'?'fn':'sql',el);return}
- if(l==='bajar'){const f=new File([archivos[id][n]],n,{type:'application/pdf'});
-  if(navigator.canShare?.({files:[f]}))navigator.share({files:[f]}).catch(()=>{});else{const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=n;a.click()}return}
+ if(l==='bajar'){compartir(archivos[id][n],n);return}
+ if(l==='pest'){pest=n;await cola;render();return}
+ if(l==='pagina'){document.getElementById('pg'+n)?.scrollIntoView({behavior:'smooth',block:'center'});return}
+ if(l==='detener'){detener=true;el.textContent='Se detendrá al terminar este';return}
+ if(l==='descargar'){const b=await leer(id),x=await leerImg(b,n==='portada'?b.portadaImg:b.paginas[+n].img);if(x)compartir(x,'dibujo-'+n+'.jpg');return}
  if(ocupado)return show('<p>Espera a que termine lo que está haciendo.</p>');
  ocupado=true;el.disabled=true;const antes=el.textContent;
  let nubeOk=true,repintar=true;
@@ -307,7 +287,8 @@ document.addEventListener('click',async e=>{
   }
   if(l==='borrar'&&confirm(`¿Eliminar “${b.titulo}” para siempre?`)){await borrar(b);aviso='Libro eliminado.'}
   if(l==='dibujar')nubeOk=await dibujar(b,n==='portada'?null:b.paginas[+n]);
-  if(l==='faltan'){for(let i=0;i<b.paginas.length;i++){if(await leerImg(b,b.paginas[i].img))continue;el.textContent=`⏳ Dibujando ${i+1} de ${b.paginas.length}…`;nubeOk=await dibujar(b,b.paginas[i])&&nubeOk;if(view()!==v)break}}
+  if(l==='revisado'){b.revisado=!b.revisado;nubeOk=await guardar(b)}
+  if(l==='faltan'){detener=false;for(let i=0;i<b.paginas.length;i++){if(await leerImg(b,b.paginas[i].img))continue;el.textContent=`⏳ Dibujando ${i+1} de ${b.paginas.length}…`;nubeOk=await dibujar(b,b.paginas[i])&&nubeOk;if(view()!==v||detener)break}}
   if(l==='aprobar'){b.paginas[+n].aprobado=!b.paginas[+n].aprobado;cambiado(b);nubeOk=await guardar(b)}
   if(l==='subir'||l==='bajarp'){const i=+n,j=i+(l==='subir'?-1:1);if(b.paginas[j]){[b.paginas[i],b.paginas[j]]=[b.paginas[j],b.paginas[i]];cambiado(b);nubeOk=await guardar(b)}}
   if(l==='quitarp'&&confirm('¿Quitar la página '+(+n+1)+'?')){b.paginas.splice(+n,1);cambiado(b);nubeOk=await guardar(b)}
@@ -315,11 +296,11 @@ document.addEventListener('click',async e=>{
   if(l==='crearpdf'){
    if(b.paginas.some(p=>Object.values(p.texto).some(t=>!t.trim())))throw new Error('Hay páginas sin texto en algún idioma.');
    const r={errores:[],avisos:[],vista:[]};r['interior.pdf']=await interior(b,r);r['portada.pdf']=await tapa(b,r);archivos[id]=r;
-   if(!r.errores.length){b.pdf={interior:hoy(),portada:hoy()};nubeOk=await guardar(b)}
+   if(!r.errores.length){b.pdf={interior:hoy(),portada:hoy()};b.val=r.avisos;for(const n of ['interior.pdf','portada.pdf'])await put(`pdf:${id}/${n}`,r[n]);nubeOk=await guardar(b)}
   }
   if(l==='listo'){b.listo=!b.listo;nubeOk=await guardar(b)}
   if(!nubeOk)aviso='⚠️ Guardado solo en este teléfono. Se reintentará al abrir Mis libros.';
  }catch(err){show(`<h2>No se pudo</h2><p>${esc(err.message)}</p>${err.como?`<p>${esc(err.como)}</p>`:''}`)}
  ocupado=false;el.textContent=antes;el.disabled=false;
- if(repintar&&view().startsWith('libro')){const y=scrollY;await pantalla(view());if(view()===v)scrollTo(0,y)}
+ if(repintar)await render();
 });

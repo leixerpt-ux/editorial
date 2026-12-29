@@ -43,7 +43,7 @@ Deno.serve(async (req) => {
     let saldo: number | null = null, cobro = "";
     if (COSTO[tipo] > 0) {
       const id = /^[0-9a-f-]{36}$/i.test(body.op ?? "") ? body.op : crypto.randomUUID();
-      const c = await rpc("cobrar", { p_id: id, p_usuario: user.id, p_tipo: tipo, p_costo: COSTO[tipo] });
+      const c = await rpc("cobrar", { p_id: id, p_usuario: user.id, p_tipo: /^[0-9a-f-]{36}$/i.test(body.libro ?? "") ? tipo + ":" + body.libro : tipo, p_costo: COSTO[tipo] });
       if (c.status !== 404) {
         if (c.status >= 300 || !c.data) return out({ error: "creditos", detalle: "No pude revisar tus créditos (código " + c.status + ")." }, 500);
         if (!c.data.ok) return out({ error: c.data.motivo, saldo: c.data.saldo }, 409);
@@ -119,7 +119,7 @@ Texto de cada página: máximo 25 palabras por idioma. Responde SOLO con JSON:
       });
       const d = await r.json();
       if (!r.ok) return out({ error: "openai", detalle: d.error?.message }, 502);
-      return out({ imagen: d.data[0].b64_json });
+      return out({ imagen: d.data[0].b64_json, modelo: Deno.env.get("MODELO_IMAGEN") || "gpt-image-2.6-flare" });
     }
     return out({ error: "tipo_desconocido" }, 400);
     }

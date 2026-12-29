@@ -1,7 +1,8 @@
 # Editorial
 PWA para crear, ilustrar y preparar libros infantiles para Amazon KDP.
 
-Archivos: index.html (diseño), app.js (configuración), libros.js (libros y PDF), funcion-ia.ts (Edge Function editorial-ia),
+Archivos: index.html, estilo.css (diseño), app.js (configuración), libros.js (editor y PDF), panel.js (navegación, inicio, biblioteca,
+producción, publicación, créditos, perfil), funcion-ia.ts (Edge Function editorial-ia),
 esquema.sql (tablas, permisos, créditos; se puede ejecutar varias veces), sw.js, manifest e iconos.
 
 Al actualizar: 1) subir archivos, 2) ejecutar esquema.sql en Supabase, 3) pegar funcion-ia.ts en la función y desplegar.
