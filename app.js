@@ -108,13 +108,18 @@ async function req(url,opt={}){
 function needSb(){
  if(!c().url||!c().key)throw new Fallo('Falta conectar Supabase.','No has guardado la URL y la clave Publishable.','Completa el paso 3 de Base de datos.','db');
 }
+let renovando=null;
+async function renovar(){
+ const antes=S.ses.refresh;
+ const{r,d}=await req(c().url+'/auth/v1/token?grant_type=refresh_token',{method:'POST',headers:{apikey:c().key,'Content-Type':'application/json'},body:JSON.stringify({refresh_token:antes})});
+ if(r.ok&&d?.access_token)return setSes(d);
+ if(r.status===400||r.status===401){if(S.ses?.refresh===antes){S.ses=null;save()}throw new Fallo('Tu sesión venció.','Pasó mucho tiempo.','Vuelve a entrar en el paso 6.','texto')}
+ throw new Fallo('No pude renovar tu sesión.','Supabase no respondió bien (código '+r.status+').','Espera un momento y vuelve a intentarlo. Tu sesión sigue guardada.');
+}
 async function token(){
  if(!S.ses)throw new Fallo('No has iniciado sesión.','La IA solo responde a tu usuario.','Completa el paso 6 de IA de textos.','texto');
- if(Date.now()>S.ses.exp-60000){
-  const{r,d}=await req(c().url+'/auth/v1/token?grant_type=refresh_token',{method:'POST',headers:{apikey:c().key,'Content-Type':'application/json'},body:JSON.stringify({refresh_token:S.ses.refresh})});
-  if(!r.ok){S.ses=null;save();throw new Fallo('Tu sesión venció.','Pasó mucho tiempo.','Vuelve a entrar en el paso 6.','texto')}
-  setSes(d);
- }
+ if(Date.now()>S.ses.exp-60000){renovando??=renovar().finally(()=>renovando=null);await renovando}
+ if(!S.ses)throw new Fallo('No has iniciado sesión.','Cerraste la sesión.','Vuelve a entrar.','texto');
  return S.ses.access;
 }
 function setSes(d){S.ses={access:d.access_token,refresh:d.refresh_token,exp:Date.now()+d.expires_in*1000,email:d.user.email};save()}

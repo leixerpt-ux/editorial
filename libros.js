@@ -54,8 +54,12 @@ async function sincronizar(){
  for(const {datos:x} of f){const l=await get('libro:'+x.id);if(!l||(x.actualizado||'')>(l.actualizado||''))await put('libro:'+x.id,x)}
  return f.length;
 }
+async function nombresImg(b){ // actuales, reemplazados y los que queden en el teléfono
+ const locales=(await llaves()).filter(k=>String(k).startsWith(`img:${b.id}/`)).map(k=>k.split('/')[1]);
+ return[...new Set([b.portadaImg,...b.paginas.map(p=>p.img),...Object.keys(b.imagenes||{}),...locales])];
+}
 async function borrar(b){
- const imgs=[b.portadaImg,...b.paginas.map(p=>p.img)];
+ const imgs=await nombresImg(b);
  const r=await nube('/rest/v1/libros?id=eq.'+b.id,{method:'DELETE'});
  if(!r.ok)throw new Error('No pude borrarlo de la nube. No se borró nada.');
  await nube('/storage/v1/object/libros',{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({prefixes:imgs.map(n=>`${uid()}/${b.id}/${n}.jpg`)})}).catch(()=>{});
@@ -168,8 +172,9 @@ async function blancoNegro(blob){
  const i=await createImageBitmap(blob);const[k,x]=lienzo(i.width,i.height);x.drawImage(i,0,0);
  const d=x.getImageData(0,0,k.width,k.height),p=d.data;
  for(let j=0;j<p.length;j+=4){let g=.3*p[j]+.59*p[j+1]+.11*p[j+2];g=g>200?255:g<90?0:g;p[j]=p[j+1]=p[j+2]=g}
- x.putImageData(d,0,0);return k;
+ x.putImageData(d,0,0);i.close();return k;
 }
+const soltar=(...ks)=>ks.forEach(k=>k.width=k.height=0); // el iPhone limita la memoria de lienzos
 async function pdf(paginas){
  const partes=[],pos=[];let largo=0;const enc=new TextEncoder();
  const w=s=>{const u=typeof s==='string'?enc.encode(s):s;partes.push(u);largo+=u.size??u.length};
@@ -203,16 +208,16 @@ async function interior(b,r){
  const[wi,hi]=fmt(b),W=wi*300,H=hi*300,pw=wi*72,ph=hi*72,M=150,ancho=W-2*M,px=Math.max(55,Math.round(75*wi/8.5));
  const hoja=async k=>({w:pw,h:ph,imgs:[{img:await jpg(k),px:k.width,py:k.height,x:0,y:0,w:pw,h:ph}]}),vacia={w:pw,h:ph};
  const[k,x]=lienzo(W,H);let y=escribir(x,b.titulo,W/2,H*.3,ancho,px*1.7,'bold',r.errores);y=escribir(x,b.subtitulo,W/2,y+40,ancho,px,'',r.errores);escribir(x,S.autor||'',W/2,y+100,ancho,px,'',r.errores);
- const out=[await hoja(k),vacia];r.vista.push(mini(k));
+ const out=[await hoja(k),vacia];r.vista.push(mini(k));soltar(k);
  for(let i=0;i<b.paginas.length;i++){
   const p=b.paginas[i],img=await leerImg(b,p.img);if(!img){r.errores.push('Falta el dibujo de la página '+(i+1)+'.');continue}
   const[k,x]=lienzo(W,H);let y=M;
   for(const t of Object.values(p.texto))y=escribir(x,t,W/2,y,ancho,px,'',r.errores)+25;
-  if(y>H*.38){r.errores.push('El texto de la página '+(i+1)+' es demasiado largo.');continue}
+  if(y>H*.38){r.errores.push('El texto de la página '+(i+1)+' es demasiado largo.');soltar(k);continue}
   const bn=await blancoNegro(img);if(medirTinta(bn)<.002)r.errores.push('El dibujo de la página '+(i+1)+' está casi en blanco.');
   const alto=H-M-y-30,e=Math.min(ancho/bn.width,alto/bn.height);x.drawImage(bn,(W-bn.width*e)/2,y+30+(alto-bn.height*e)/2,bn.width*e,bn.height*e);
   if(!i)dpi(bn,bn.width*e/300,bn.height*e/300,'Dibujos interiores',r.avisos);
-  out.push(await hoja(k),vacia);r.vista.push(mini(k));
+  out.push(await hoja(k),vacia);r.vista.push(mini(k));soltar(k,bn);
  }
  if(out.length<24)r.errores.push('KDP necesita al menos 24 páginas: usa 11 dibujos o más.');
  const f=await pdf(out);r.errores.push(...await revisar(f,nPag(b),pw,ph,out.filter(p=>p.imgs).length));return f;
@@ -234,14 +239,15 @@ async function tapa(b,r){
  const W=+(anchoIn*72).toFixed(2),h=+(altoIn*72).toFixed(2),wa=+((wi+.125+lomo)*72).toFixed(2),wf=+(W-wa).toFixed(2);
  const[todo,z]=lienzo(anchoIn*40,altoIn*40);z.drawImage(atras,0,0,todo.width*wa/W,todo.height);z.drawImage(frente,todo.width*wa/W,0,todo.width*wf/W,todo.height);r.vista.unshift(todo.toDataURL('image/jpeg',.8));
  const f=await pdf([{w:W,h,imgs:[{img:await jpg(atras),px:atras.width,py:atras.height,x:0,y:0,w:wa,h},{img:await jpg(frente),px:frente.width,py:frente.height,x:wa,y:0,w:wf,h}]}]);
- r.errores.push(...await revisar(f,1,W,h,2));return f;
+ img.close();soltar(atras,frente,todo);r.errores.push(...await revisar(f,1,W,h,2));return f;
 }
 
 /* ---------- Acciones ---------- */
 document.addEventListener('change',e=>{
  const el=e.target,v=view();
  if(el.id==='lim'){S.lim=Math.max(0,+el.value||0);save();return}
- if(el.id==='autor'){S.autor=el.value.trim();save();const id=v.split('/')[1];delete archivos[id];return}
+ if(el.id==='autor'){const a=el.value.trim();if(a===(S.autor||''))return;S.autor=a;save();
+  cola=cola.then(async()=>{for(const b of await todos()){delete archivos[b.id];if(b.pdf){cambiado(b);await guardar(b)}}}).catch(()=>{});return}
  const k=el.dataset.e;if(!k||!v.startsWith('libro/'))return;
  const{i,k:idioma}=el.dataset,val=el.value;
  const estadoG=t=>{const s=$('[role=status]');if(s)s.textContent=t};estadoG('Guardando…');
@@ -273,7 +279,8 @@ document.addEventListener('click',async e=>{
   if(l==='copiar'){repintar=false;await navigator.clipboard.writeText([b.titulo,b.subtitulo,b.descripcion,(b.claves||[]).join('\n')][+n]||'');el.textContent='✅ Copiado';ocupado=false;el.disabled=false;return}
   el.textContent='⏳ Trabajando…';
   if(l==='crear'){
-   const idea=$('#idea').value.trim();if(!idea)throw new Error('Escribe la idea del libro.');
+   let idea=$('#idea').value.trim();if(!idea)throw new Error('Escribe la idea del libro.');
+   const pers=$('#pers').value.trim();if(pers)idea+='. Personajes: '+pers;
    const datos={idea,idiomas:$('#idiomas').value,edad:$('#edad').value,num:Math.min(40,Math.max(11,+$('#num').value||12)),juegos:$('#juegos').checked,estilo:$('#estilo').value,formato:$('#formato').value};
    const d=await funcion({tipo:'plan',...datos});
    const nuevo=normal({...d.plan,...datos,id:crypto.randomUUID()});

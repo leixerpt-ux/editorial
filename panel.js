@@ -100,7 +100,7 @@ const VISTAS={
  },
  async crear(){
   return{html:`<h1>Nuevo libro</h1><p class="m">La historia cuesta 2 créditos y cada dibujo 5. OpenAI cobra aparte.</p><div class="card">
-  <label>Idea<textarea id="idea" rows="3" placeholder="Camiones que hacen carreras de noche"></textarea></label><label>Idiomas<input id="idiomas" value="español, inglés"></label><label>Edad<input id="edad" value="4 a 8 años"></label>
+  <label>Idea<textarea id="idea" rows="3" maxlength="200" placeholder="Camiones que hacen carreras de noche"></textarea></label><label>Personajes (opcional)<input id="pers" maxlength="85" placeholder="Turbo, un camión rojo miedoso"></label><label>Idiomas<input id="idiomas" value="español, inglés"></label><label>Edad<input id="edad" value="4 a 8 años"></label>
   <label>Dibujos (mínimo 11)<input id="num" type="number" inputmode="numeric" value="12" min="11" max="40"></label>${sel('estilo','Estilo',ESTILOS.map(e=>op(e,e)).join(''))}${sel('formato','Tamaño (pulgadas)',Object.keys(FORMATOS).map(f=>op(f,f.replace('x',' × '))).join(''))}
   <label><input id="juegos" type="checkbox" style="width:auto"> Con juegos de aprendizaje</label><button data-l="crear">Crear historia</button></div>`};
  },
