@@ -6,8 +6,13 @@ const cors = {
 const out = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
 
-const COSTO: Record<string, number> = { plan: 2, dibujo: 5, texto: 0, imagen: 0 };
+const COSTO: Record<string, number> = { plan: 2, dibujo: 5, personaje: 5, texto: 0, imagen: 0, version: 0 };
+const VERSION = 6;
 const TAMANOS = ["2048x2560", "2048x2048", "1664x2496"];
+const foto = (b64: unknown) => {
+  const t = typeof b64 === "string" && b64.length < 3_000_000 ? b64 : "";
+  return t ? new Blob([Uint8Array.from(atob(t), (c) => c.charCodeAt(0))], { type: "image/jpeg" }) : null;
+};
 
 async function rpc(nombre: string, args: unknown) {
   let k = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -38,6 +43,8 @@ Deno.serve(async (req) => {
     if (!Object.hasOwn(COSTO, String(tipo))) return out({ error: "tipo_desconocido" }, 400);
     if (tipo === "plan" && !String(body.idea ?? "").trim()) return out({ error: "falta_idea" }, 400);
     if (tipo === "dibujo" && !String(body.escena ?? "").trim()) return out({ error: "falta_escena" }, 400);
+    if (tipo === "personaje" && !String(body.personaje ?? "").trim()) return out({ error: "falta_personaje" }, 400);
+    if (tipo === "version") return out({ version: VERSION });
 
     // Cobro antes de gastar en OpenAI; si algo falla se devuelve
     let saldo: number | null = null, cobro = "";
@@ -105,21 +112,42 @@ Texto de cada página: máximo 25 palabras por idioma. Responde SOLO con JSON:
       if (!Array.isArray(plan.paginas) || !plan.paginas.length) return out({ error: "plan_incompleto" }, 502);
       return out({ plan });
     }
-    if (tipo === "dibujo") {
-      const estilo = body.portada
+    if (tipo === "dibujo" || tipo === "personaje") {
+      const modelo = Deno.env.get("MODELO_IMAGEN") || "gpt-image-2.6-flare";
+      const hoja = tipo === "personaje";
+      const estilo = hoja
+        ? "Character reference sheet for a children's book: every main character full body, front view and side view, flat clear colors, same proportions, white background. No text or letters."
+        : body.portada
         ? "Colorful children's book cover illustration, vivid, leave calm space at the top. No text or letters."
         : "Coloring book page for children. Thick clean black outlines only, pure white background, no gray, no shading, no fill, no text or letters.";
-      const r = await api("images/generations", {
-        model: Deno.env.get("MODELO_IMAGEN") || "gpt-image-2.6-flare",
-        prompt: `${estilo} Art style: ${String(body.estilo ?? "").slice(0, 100)}. Reader age: ${String(body.edad ?? "").slice(0, 40)}. Characters (keep identical on every page): ${String(body.personaje).slice(0, 1500)}. Scene: ${String(body.escena).slice(0, 800)}`,
-        size: TAMANOS.includes(body.tamano) ? body.tamano : "2048x2560",
+      const base = hoja ? null : foto(body.base);
+      const ref = hoja ? null : foto(body.ref);
+      const cambios = String(body.instrucciones ?? "").slice(0, 400);
+      let prompt = `${estilo} Art style: ${String(body.estilo ?? "").slice(0, 100)}. Reader age: ${String(body.edad ?? "").slice(0, 40)}. Characters (keep identical on every page): ${String(body.personaje).slice(0, 1500)}.`;
+      if (!hoja) prompt += ` Scene: ${String(body.escena).slice(0, 800)}.`;
+      if (base) prompt += ` Edit the first image and keep everything else unchanged. Requested change: ${cambios}.`;
+      else if (cambios) prompt += ` Also: ${cambios}.`;
+      if (ref) prompt += " The last image is the approved character reference: copy the exact face, body proportions, apparent age, clothing and features of each character. Use it only for the characters, not for its layout or background.";
+      const ajustes: Record<string, string | number> = {
+        model: modelo,
+        prompt,
+        size: hoja ? "1536x1024" : TAMANOS.includes(body.tamano) ? body.tamano : "2048x2560",
         quality: "medium",
         output_format: "jpeg",
         output_compression: 92,
-      });
+      };
+      let r: Response;
+      if (base || ref) {
+        const f = new FormData();
+        for (const [k, v] of Object.entries(ajustes)) f.append(k, String(v));
+        if (base) f.append("image[]", base, "dibujo.jpg");
+        if (ref) f.append("image[]", ref, "personajes.jpg");
+        r = await fetch("https://api.openai.com/v1/images/edits", { method: "POST", headers: { Authorization: "Bearer " + key }, body: f });
+      } else r = await api("images/generations", ajustes);
       const d = await r.json();
       if (!r.ok) return out({ error: "openai", detalle: d.error?.message }, 502);
-      return out({ imagen: d.data[0].b64_json, modelo: Deno.env.get("MODELO_IMAGEN") || "gpt-image-2.6-flare" });
+      if (!d.data?.[0]?.b64_json) return out({ error: "openai", detalle: "OpenAI no devolvió ninguna imagen." }, 502);
+      return out({ imagen: d.data[0].b64_json, modelo, con_referencia: !!ref, version: VERSION });
     }
     return out({ error: "tipo_desconocido" }, 400);
     }

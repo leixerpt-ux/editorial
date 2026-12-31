@@ -56,7 +56,7 @@ async function sincronizar(){
 }
 async function nombresImg(b){ // actuales, reemplazados y los que queden en el teléfono
  const locales=(await llaves()).filter(k=>String(k).startsWith(`img:${b.id}/`)).map(k=>k.split('/')[1]);
- return[...new Set([b.portadaImg,...b.paginas.map(p=>p.img),...Object.keys(b.imagenes||{}),...locales])];
+ return[...new Set([b.portadaImg,b.ref?.img,b.portadaAnt,...b.paginas.flatMap(p=>[p.img,p.ant]),...Object.keys(b.imagenes||{}),...locales])].filter(Boolean);
 }
 async function borrar(b){
  const imgs=await nombresImg(b);
@@ -73,7 +73,7 @@ async function funcion(cuerpo){
  const{r,d}=await req(c().url+'/functions/v1/editorial-ia',{method:'POST',headers:{apikey:c().key,Authorization:'Bearer '+t,'Content-Type':'application/json'},body:JSON.stringify({...cuerpo,op:crypto.randomUUID()})});
  if(d?.saldo!=null)saldo=d.saldo;
  if(r.ok&&d&&!d.error)return d;
- if(d?.error==='tipo_desconocido')throw new Error('La función de Supabase es la versión vieja. Toca “Actualizar Supabase” en Mis libros.');
+ if(d?.error==='tipo_desconocido')throw new Error('La función de Supabase es la versión vieja. Ve a Perfil → Configuración de servicios → Actualizar Supabase.');
  if(d?.error==='sin_creditos')throw new Error('No te quedan créditos suficientes. Saldo: '+d.saldo+'.');
  if(r.status===404)throw new Error('No encuentro la función editorial-ia en Supabase.');
  throw new Error(d?.detalle||d?.error||d?.message||'La función falló (código '+r.status+').');
@@ -82,16 +82,42 @@ async function verSaldo(){
  try{const r=await nube('/rest/v1/credit_balances?select=saldo');if(!r.ok)return null;const f=await r.json();return f[0]?.saldo??100}catch(e){return null}
 }
 const lim=()=>S.lim??40, usados=()=>S.usados??0;
-async function dibujar(b,p){ // p = página, o null para la portada
- if(usados()>=lim())throw new Error('Llegaste a tu límite de dibujos. Súbelo en Mis libros si quieres continuar.');
- const d=await funcion({tipo:'dibujo',portada:!p,personaje:b.personaje,escena:p?p.escena:b.escena_portada,estilo:b.estilo,edad:b.edad,tamano:fmt(b)[2],libro:b.id});
+async function exigirNueva(){
+ let d;try{d=await funcion({tipo:'version'})}catch(e){throw e}
+ if(!(d.version>=6))throw new Error('La función de Supabase es la versión vieja. Ve a Perfil → Configuración de servicios → Actualizar Supabase.');
+}
+const paraIA=async blob=>{ // copia pequeña: basta como referencia y no excede el límite de la función
+ const i=await createImageBitmap(blob),e=Math.min(1,1024/Math.max(i.width,i.height));
+ const[k,x]=lienzo(i.width*e,i.height*e);x.drawImage(i,0,0,k.width,k.height);i.close();
+ const t=k.toDataURL('image/jpeg',.85).split(',')[1];k.width=k.height=0;return t;
+};
+const deB64=async t=>(await fetch('data:image/jpeg;base64,'+t)).blob();
+function limite(){if(usados()>=lim())throw new Error('Llegaste a tu límite de dibujos. Súbelo en Perfil si quieres continuar.')}
+async function dibujar(b,p,instrucciones=''){ // p = página, o null para la portada
+ limite();
+ const extra={};
+ if(instrucciones){
+  const x=await leerImg(b,p?p.img:b.portadaImg);if(!x)throw new Error('Primero hace falta un dibujo que editar.');
+  extra.base=await paraIA(x);extra.instrucciones=instrucciones;
+ }
+ if(b.ref?.ok){const x=await leerImg(b,b.ref.img);if(!x)throw new Error('No pude abrir la referencia de personajes. Revisa tu conexión.');extra.ref=await paraIA(x)}
+ if(extra.base||extra.ref)await exigirNueva();
+ const d=await funcion({tipo:'dibujo',portada:!p,personaje:b.personaje,escena:p?p.escena:b.escena_portada,estilo:b.estilo,edad:b.edad,tamano:fmt(b)[2],libro:b.id,...extra});
  S.usados=usados()+1;save();
- const blob=await(await fetch('data:image/jpeg;base64,'+d.imagen)).blob();
- const n=corto(); // nombre nuevo: otro teléfono nunca muestra la imagen vieja
- const ok=await guardarImg(b,n,blob);
- (b.imagenes??={})[n]={fecha:hoy(),modelo:d.modelo||'',descripcion:p?p.escena:b.escena_portada,pagina:p?b.paginas.indexOf(p)+1:'portada'};
- if(p){p.img=n;p.aprobado=false}else b.portadaImg=n;
+ const n=corto(); // nombre nuevo: la versión anterior se conserva
+ const ok=await guardarImg(b,n,await deB64(d.imagen));
+ (b.imagenes??={})[n]={fecha:hoy(),modelo:d.modelo||'',descripcion:instrucciones||(p?p.escena:b.escena_portada),pagina:p?b.paginas.indexOf(p)+1:'portada',referencia:!!d.con_referencia};
+ if(p){if(b.imagenes[p.img]||await get(`img:${b.id}/${p.img}`))p.ant=p.img;p.img=n;p.aprobado=p.rechazado=false}
+ else{if(b.imagenes[b.portadaImg]||await get(`img:${b.id}/${b.portadaImg}`))b.portadaAnt=b.portadaImg;b.portadaImg=n;b.portadaOk=false}
  cambiado(b);return await guardar(b)&&ok;
+}
+async function hojaPersonajes(b){
+ limite();await exigirNueva();
+ const d=await funcion({tipo:'personaje',personaje:b.personaje,estilo:b.estilo,edad:b.edad,libro:b.id});
+ S.usados=usados()+1;save();
+ const n=corto(),ok=await guardarImg(b,n,await deB64(d.imagen));
+ (b.imagenes??={})[n]={fecha:hoy(),modelo:d.modelo||'',pagina:'personajes'};
+ b.ref={img:n,ok:false};return await guardar(b)&&ok;
 }
 const cambiado=b=>{delete b.pdf;delete b.listo;delete b.val;delete archivos[b.id];quitar(`pdf:${b.id}/interior.pdf`);quitar(`pdf:${b.id}/portada.pdf`)};
 function compartir(blob,n){const f=new File([blob],n,{type:blob.type});
@@ -111,8 +137,8 @@ const op=(v,t,s)=>`<option value="${esc(v)}" ${v===s?'selected':''}>${esc(t)}</o
 const sel=(id,l,o,at='')=>`<label>${l}<select id="${id}" ${at}>${o}</select></label>`;
 const campo=(k,l,val,filas=2,at='')=>`<label>${l}<textarea data-e="${k}" ${at} rows="${filas}" spellcheck="true">${esc(val)}</textarea></label>`;
 
-let pest='contenido',detener=false;
-const PEST=[['contenido','Contenido'],['dibujos','Dibujos'],['diseno','Diseño'],['pdf','PDF']];
+let pest='libro',detener=false;
+const PEST=[['libro','Libro'],['contenido','Texto'],['personajes','Personajes'],['dibujos','Dibujos'],['diseno','Diseño'],['pdf','PDF']];
 async function pantalla(v){
  const app=$('#app');
  if(!S.ses){app.innerHTML=`<div class="card"><h2>Primero entra con tu usuario</h2><a class="b" href="#texto">Entrar</a></div>`;return}
@@ -126,19 +152,24 @@ async function pantalla(v){
  const listo=b.paginas.every(p=>p.aprobado)&&imgs[0]&&b.paginas.every((_,i)=>imgs[i+1]);
  const a=archivos[b.id];
  const chips=`<div class="chips">${b.paginas.map((_,i)=>`<button class="s" data-l="pagina" data-n="${i}" aria-label="Ir a la página ${i+1}">${i+1}</button>`).join('')}</div>`;
- const meta=m=>{const x=b.imagenes?.[m];return x?`<p class="m">${new Date(x.fecha).toLocaleDateString('es')}${x.modelo?' · '+esc(x.modelo):''}</p>`:''};
- const acciones=(img,n)=>`<button class="s" data-l="dibujar" data-n="${n}">${img?'Rechazar y repetir':'Dibujar'}</button>${img?`<div class="fila"><button class="s" data-l="descargar" data-n="${n}">Descargar</button></div>`:''}`;
+ const meta=m=>{const x=b.imagenes?.[m];return x?`<p class="m">${new Date(x.fecha).toLocaleDateString(LOC)}${x.modelo?' · '+esc(x.modelo):''}</p>`:''};
+ const acciones=(img,n)=>{const p=n==='portada'?null:b.paginas[n],ant=p?p.ant:b.portadaAnt;return`<button class="s" data-l="dibujar" data-n="${n}">${img?'Repetir (5 créditos)':'Dibujar'}</button>${img?`<details><summary>Editar con instrucciones</summary><textarea id="ed${n}" rows="2" maxlength="400" placeholder="Añade una luna grande"></textarea><button class="s" data-l="editar" data-n="${n}">Aplicar cambio (5 créditos)</button></details>
+  <div class="fila">${p?`<button class="s" data-l="rechazar" data-n="${n}">${p.rechazado?'❌ Rechazada':'Rechazar'}</button>`:''}<button class="s" data-l="descargar" data-n="${n}">Descargar</button>${ant?`<button class="s" data-l="restaurar" data-n="${n}">Volver al anterior</button>`:''}</div>`:''}`};
+ const fotoRef=b.ref?await leerImg(b,b.ref.img):null;
  const vistas={
+  libro:()=>vistaLibro(b,imgs,pic),
+  personajes:()=>`<div class="card"><h2>Referencia de personajes</h2><p class="m">Con una referencia aprobada, cada dibujo nuevo se hace a partir de ella. Ayuda a que no cambien, pero revísalo siempre.</p>${campo('personaje','Apariencia, ropa, colores y proporciones (mejor en inglés)',b.personaje,6)}${pic(fotoRef)}
+   <button ${fotoRef?'class="s"':''} data-l="hoja">${fotoRef?'Crear otra referencia':'Crear referencia visual'} (5 créditos)</button>${fotoRef?`<button data-l="okhoja">${b.ref.ok?'✅ Referencia aprobada':'Aprobar referencia'}</button>`:''}</div>`,
   contenido:()=>`${chips}<div class="card">${campo('titulo','Título',b.titulo)}${campo('subtitulo','Subtítulo',b.subtitulo)}${campo('descripcion','Descripción',b.descripcion,5)}${campo('claves','Palabras clave (una por línea)',(b.claves||[]).join('\n'),5)}${campo('categorias','Categorías (una por línea)',(b.categorias||[]).join('\n'),3)}</div>
    ${b.paginas.map((p,i)=>`<div class="card" id="pg${i}"><h2>Página ${i+1}</h2>${Object.entries(p.texto).map(([k,t])=>campo('texto',esc(k),t,3,`data-i="${i}" data-k="${esc(k)}"`)).join('')}${campo('escena','Qué se dibuja',p.escena,2,`data-i="${i}"`)}
    <div class="fila"><button class="s" data-l="subir" data-n="${i}">▲ Subir</button><button class="s" data-l="bajarp" data-n="${i}">▼ Bajar</button><button class="s" data-l="quitarp" data-n="${i}">Quitar</button></div></div>`).join('')}
    <button class="s" data-l="anadir">Añadir página</button><button data-l="revisado">${b.revisado?'✅ Texto revisado':'Marcar texto como revisado'}</button>`,
   dibujos:()=>`${chips}<div class="card"><button data-l="faltan">Dibujar las que faltan (5 créditos cada una)</button><button class="s" data-l="detener">Detener después del actual</button></div>
-   <div class="card"><h2>Portada</h2>${pic(imgs[0])}${meta(b.portadaImg)}${campo('escena_portada','Qué se ve',b.escena_portada,3)}${acciones(imgs[0],'portada')}</div>
-   ${b.paginas.map((p,i)=>`<div class="card ${p.aprobado?'done':''}" id="pg${i}"><h2>Página ${i+1}</h2><p class="m">${esc(Object.values(p.texto)[0]||'')}</p>${pic(imgs[i+1])}${meta(p.img)}${acciones(imgs[i+1],i)}
+   <div class="card"><h2>Portada</h2>${pic(imgs[0])}${meta(b.portadaImg)}${campo('escena_portada','Qué se ve',b.escena_portada,3)}${acciones(imgs[0],'portada')}${imgs[0]?`<button data-l="okportada">${b.portadaOk?'✅ Portada aprobada':'Aprobar portada'}</button>`:''}</div>
+   ${b.paginas.map((p,i)=>`<div class="card ${p.aprobado?'done':''}" id="pg${i}"><h2>Página ${i+1}</h2><p class="m" data-nt>${esc(Object.values(p.texto)[0]||'')}</p>${pic(imgs[i+1])}${meta(p.img)}${acciones(imgs[i+1],i)}
    ${imgs[i+1]?`<button data-l="aprobar" data-n="${i}">${p.aprobado?'✅ Aprobada':'Aprobar'}</button><label class="m">Mover este dibujo a<select data-e="reasignar" data-i="${i}"><option value="">Elegir página…</option>${b.paginas.map((_,j)=>j===i?'':`<option value="${j}">Página ${j+1} (se intercambian)</option>`).join('')}</select></label>`:''}</div>`).join('')}`,
   diseno:()=>`<div class="card">${sel('formato','Tamaño (pulgadas)',Object.keys(FORMATOS).map(f=>op(f,f.replace('x',' × '),b.formato)).join(''),'data-e="formato"')}${sel('papel','Papel (interior blanco y negro)',Object.entries(PAPELES).map(([k,[n]])=>op(k,n,b.papel)).join(''),'data-e="papel"')}
-   ${sel('estiloL','Estilo de los próximos dibujos',ESTILOS.map(e=>op(e,e,b.estilo)).join(''),'data-e="estilo"')}${campo('personaje','Referencia de personaje (en inglés)',b.personaje,4)}
+   ${sel('estiloL','Estilo de los próximos dibujos',ESTILOS.map(e=>op(e,e,b.estilo)).join(''),'data-e="estilo"')}
    <p class="m">${nPag(b)} páginas · lomo ${(nPag(b)*PAPELES[b.papel][1]).toFixed(3)} in · sin sangrado interior</p></div>
    <div class="card"><h2>Detector de genérico</h2><p>Originalidad: <b>${esc(b.originalidad?.nota??'?')}/10</b></p><p>${esc([].concat(b.originalidad?.observaciones||[]).join(' · '))}</p><p class="m">Opinión de la IA, no una garantía.</p></div>`,
   pdf:()=>`<div class="card">${listo?`<label>Nombre de autor<input id="autor" value="${esc(S.autor||'')}"></label><button data-l="crearpdf">Crear y revisar los 2 PDF</button>
@@ -147,7 +178,7 @@ async function pantalla(v){
    ${b.pdf?`<button class="s" data-l="listo">${b.listo?'✅ Preparado para publicar':'Ya revisé en KDP: marcar preparado'}</button>`:''}`:'<p>Dibuja la portada y aprueba todas las páginas.</p>'}</div>
    <div class="card"><h2>Datos para KDP</h2>${['Título','Subtítulo','Descripción','Palabras clave'].map((n,i)=>`<button class="s" data-l="copiar" data-n="${i}">Copiar ${n.toLowerCase()}</button>`).join('')}<a class="b" target="_blank" rel="noopener" href="https://kdp.amazon.com/bookshelf">Abrir KDP</a><p class="m">Declara que el texto y las imágenes se generaron con IA.</p></div>`
  };
- app.innerHTML=`<a href="#libros" class="m">← Biblioteca</a><h1>${esc(b.titulo)}</h1><p role="status" class="ok">${esc(aviso)}</p>
+ app.innerHTML=`<a href="#libros" class="m">← Biblioteca</a><h1 data-nt>${esc(b.titulo)}</h1>${linea(b,imgs)}<p role="status" class="ok">${esc(aviso)}</p>
  <div class="pest" role="tablist">${PEST.map(([k,t])=>`<button role="tab" aria-selected="${k===pest}" data-l="pest" data-n="${k}">${t}</button>`).join('')}</div>${vistas[pest]()}`;
  aviso='';
 }
@@ -260,7 +291,7 @@ document.addEventListener('change',e=>{
   else b[k]=val;
   cambiado(b);const ok=await guardar(b);
   estadoG(ok?'Guardado ✓':'Guardado solo en este teléfono.');
-  if(['formato','papel','reasignar'].includes(k))await render();
+  if(['formato','papel','reasignar'].includes(k)||pest==='libro')await render();
  }).catch(err=>estadoG('Error al guardar.')||show(`<h2>No se guardó</h2><p>${esc(err.message)}</p>`));
 });
 document.addEventListener('click',async e=>{
@@ -288,15 +319,23 @@ document.addEventListener('click',async e=>{
   }
   if(l==='recuperar')aviso=await sincronizar()+' libro(s) en la nube.';
   if(l==='duplicar'){
-   const d={...structuredClone(b),id:crypto.randomUUID(),titulo:b.titulo+' (copia)',creado:hoy()};delete d.pdf;delete d.listo;
-   for(const m of [d.portadaImg,...d.paginas.map(p=>p.img)]){const x=await leerImg(b,m);if(x)nubeOk=await guardarImg(d,m,x)&&nubeOk}
+   const d={...structuredClone(b),id:crypto.randomUUID(),titulo:b.titulo+' (copia)',creado:hoy()};delete d.pdf;delete d.listo;delete d.portadaAnt;d.paginas.forEach(p=>delete p.ant);
+   for(const m of [d.portadaImg,d.ref?.img,...d.paginas.map(p=>p.img)].filter(Boolean)){const x=await leerImg(b,m);if(x)nubeOk=await guardarImg(d,m,x)&&nubeOk}
    nubeOk=await guardar(d)&&nubeOk;aviso='Copia creada.';
   }
   if(l==='borrar'&&confirm(`¿Eliminar “${b.titulo}” para siempre?`)){await borrar(b);aviso='Libro eliminado.'}
-  if(l==='dibujar')nubeOk=await dibujar(b,n==='portada'?null:b.paginas[+n]);
+  if(l==='dibujar'){const p=n==='portada'?null:b.paginas[+n];
+   if(!(p?p.aprobado:b.portadaOk)||confirm('Este dibujo está aprobado. ¿Hacer uno nuevo? El anterior se conserva.'))nubeOk=await dibujar(b,p)}
+  if(l==='editar'){const p=n==='portada'?null:b.paginas[+n],t=document.getElementById('ed'+n).value.trim();if(!t)throw new Error('Escribe qué quieres cambiar.');
+   if(!(p?p.aprobado:b.portadaOk)||confirm('Este dibujo está aprobado. ¿Cambiarlo? El anterior se conserva.'))nubeOk=await dibujar(b,p,t)}
+  if(l==='rechazar'){const p=b.paginas[+n];p.rechazado=!p.rechazado;if(p.rechazado)p.aprobado=false;cambiado(b);nubeOk=await guardar(b)}
+  if(l==='restaurar'){if(n==='portada'){[b.portadaImg,b.portadaAnt]=[b.portadaAnt,b.portadaImg];b.portadaOk=false}else{const p=b.paginas[+n];[p.img,p.ant]=[p.ant,p.img];p.aprobado=p.rechazado=false}cambiado(b);nubeOk=await guardar(b)}
+  if(l==='okportada'){b.portadaOk=!b.portadaOk;nubeOk=await guardar(b)}
+  if(l==='hoja'){if(!b.ref?.ok||confirm('La referencia está aprobada. ¿Crear otra? Tendrás que aprobarla de nuevo.'))nubeOk=await hojaPersonajes(b)}
+  if(l==='okhoja'){b.ref.ok=!b.ref.ok;nubeOk=await guardar(b)}
   if(l==='revisado'){b.revisado=!b.revisado;nubeOk=await guardar(b)}
   if(l==='faltan'){detener=false;for(let i=0;i<b.paginas.length;i++){if(await leerImg(b,b.paginas[i].img))continue;el.textContent=`⏳ Dibujando ${i+1} de ${b.paginas.length}…`;nubeOk=await dibujar(b,b.paginas[i])&&nubeOk;if(view()!==v||detener)break}}
-  if(l==='aprobar'){b.paginas[+n].aprobado=!b.paginas[+n].aprobado;cambiado(b);nubeOk=await guardar(b)}
+  if(l==='aprobar'){b.paginas[+n].aprobado=!b.paginas[+n].aprobado;b.paginas[+n].rechazado=false;cambiado(b);nubeOk=await guardar(b)}
   if(l==='subir'||l==='bajarp'){const i=+n,j=i+(l==='subir'?-1:1);if(b.paginas[j]){[b.paginas[i],b.paginas[j]]=[b.paginas[j],b.paginas[i]];cambiado(b);nubeOk=await guardar(b)}}
   if(l==='quitarp'&&confirm('¿Quitar la página '+(+n+1)+'?')){b.paginas.splice(+n,1);cambiado(b);nubeOk=await guardar(b)}
   if(l==='anadir'){const idiomas=Object.keys(b.paginas[0]?.texto||{'español':''});b.paginas.push({texto:Object.fromEntries(idiomas.map(k=>[k,''])),escena:'',img:corto()});cambiado(b);nubeOk=await guardar(b)}

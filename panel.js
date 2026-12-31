@@ -8,25 +8,35 @@ const ic=n=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${P[
 const MENU=[['','Inicio','inicio'],['libros','Mis libros','libros'],['crear','Crear','crear'],['produccion','Producción','produccion'],['perfil','Perfil','perfil']];
 const EXTRA=[['publicacion','Publicación','publicacion'],['creditos','Créditos','creditos'],['ajustes','Configuración','ajustes']];
 const filtro={q:'',estado:'',orden:'reciente'};
-const fecha=d=>new Date(d).toLocaleDateString('es',{day:'numeric',month:'short'});
+const fecha=d=>new Date(d).toLocaleDateString(LOC,{day:'numeric',month:'short'});
 const nombre=()=>S.nombre||S.ses?.email?.split('@')[0]||'';
 
 async function datos(){
  const bs=await todos(),ks=new Set(await llaves());
  for(const b of bs){
   const hay=n=>ks.has(`img:${b.id}/${n}`);
-  b.hechas=b.paginas.filter(p=>hay(p.img)).length+(hay(b.portadaImg)?1:0);
-  b.estado=estado(b,hay);b.sinNube=ks.has('pend:'+b.id);b.hayTapa=hay(b.portadaImg);b.etapas=etapas(b);
+  const np=b.paginas.filter(p=>hay(p.img)).length;b.hayTapa=hay(b.portadaImg);b.hechas=np;b.etapas=etapas(b);b.hechas=np+(b.hayTapa?1:0);
+  b.estado=estado(b,hay);b.sinNube=ks.has('pend:'+b.id);
   b.avance=Math.round(100*b.etapas.filter(e=>e.ok).length/b.etapas.length);
  }
  return{bs,ks};
 }
-function etapas(b){
+function etapas(b){ // 9 etapas; "espera" = hecho pero falta tu aprobación
  const n=b.paginas.length,ap=b.paginas.filter(p=>p.aprobado).length,texto=n>0&&b.paginas.every(p=>Object.values(p.texto).every(t=>t.trim()));
- const e=(t,ok,det,pest)=>({t,ok:!!ok,det,pest});
- return[e('Idea',b.idea||b.titulo,'','contenido'),e('Estructura',n>=11,n+' páginas','contenido'),e('Historia',texto,texto?'':'Falta texto','contenido'),
-  e('Ilustraciones',b.hechas===n+1,`${b.hechas}/${n+1}`,'dibujos'),e('Revisión',n&&ap===n,`${ap}/${n} aprobadas`,'dibujos'),e('Edición',b.revisado,b.revisado?'':'Marca el texto como revisado','contenido'),
-  e('Interior PDF',b.pdf?.interior,'','pdf'),e('Portada PDF',b.pdf?.portada,'','pdf'),e('Validación',b.pdf,b.pdf&&b.val?.length?b.val.length+' advertencias':'','pdf'),e('Publicación',b.listo,b.listo?'':'La confirmas tú','pdf')];
+ const e=(t,ok,det,pest,espera)=>({t,ok:!!ok,det,pest,espera:!ok&&!!espera});
+ return[e('Idea',b.idea||b.titulo,'','contenido'),
+  e('Concepto',b.titulo&&b.descripcion,'','contenido'),
+  e('Historia',texto&&n>=11&&b.revisado,!texto?'Falta texto':n<11?'Mínimo 11 páginas':b.revisado?'':'Revisa y marca el texto','contenido',texto&&n>=11),
+  e('Personajes',b.ref?.ok,b.ref?(b.ref.ok?'':'Aprueba la referencia'):'Sin referencia visual','personajes',b.ref),
+  e('Ilustraciones',n&&ap===n,`${ap}/${n} aprobadas`,'dibujos',b.hechas>=n),
+  e('Maquetación',b.maqueta||b.pdf,b.formato.replace('x',' × ')+' · '+nPag(b)+' páginas','diseno',true),
+  e('Portada',b.hayTapa&&b.portadaOk,b.hayTapa?(b.portadaOk?'':'Aprueba la portada'):'Falta la portada','dibujos',b.hayTapa),
+  e('Revisión',b.pdf,b.pdf&&b.val?.length?b.val.length+' advertencias':'Crea y revisa los PDF','pdf'),
+  e('Exportación',b.listo,b.listo?'':'Confírmalo tras revisar en KDP','pdf',b.pdf)];
+}
+function linea(b,imgs){
+ b.hayTapa=!!imgs[0];b.hechas=imgs.slice(1).filter(Boolean).length;const E=etapas(b),actual=E.findIndex(e=>!e.ok);
+ return`<ol class="linea" aria-label="Progreso">${E.map((e,i)=>`<li class="${e.ok?'hecho':e.espera?'espera':''} ${i===actual?'actual':''}"><button data-p="etapa" data-t="${e.pest}"><em>${e.ok?'✓':e.espera?'!':i+1}</em><span>${e.t}</span></button></li>`).join('')}</ol>`;
 }
 async function movimientos(){
  if(!S.ses)return null;
@@ -35,7 +45,7 @@ async function movimientos(){
 function meses(fechas){ // conteo real de los últimos 6 meses
  const h=new Date();
  return[5,4,3,2,1,0].map(i=>{const m=new Date(h.getFullYear(),h.getMonth()-i,1);
-  return[m.toLocaleDateString('es',{month:'short'}),fechas.filter(([f])=>{const d=new Date(f);return d.getMonth()===m.getMonth()&&d.getFullYear()===m.getFullYear()}).reduce((a,[,v])=>a+v,0)]});
+  return[m.toLocaleDateString(LOC,{month:'short'}),fechas.filter(([f])=>{const d=new Date(f);return d.getMonth()===m.getMonth()&&d.getFullYear()===m.getFullYear()}).reduce((a,[,v])=>a+v,0)]});
 }
 function barras(titulo,serie,unidad){
  const max=Math.max(...serie.map(s=>s[1]));
@@ -55,9 +65,9 @@ function avisos(bs){
  return a;
 }
 const tarjeta=(b,i)=>`<article class="libro" style="animation-delay:${Math.min(i,8)*40}ms">
- <a href="#libro/${b.id}" class="tapa" data-tapa="${b.hayTapa?b.id:''}">${esc(b.titulo)}</a>
- <div class="info"><h2>${esc(b.titulo)}</h2><span class="chip">${b.estado}</span>
- <span class="m">${esc(Object.keys(b.paginas[0]?.texto||{}).join(', ')||b.idiomas||'')} · ${esc(b.edad||'')}</span><span class="m">Editado ${fecha(b.actualizado)}${b.sinNube?' · ⚠️ sin nube':''}</span>
+ <a href="#libro/${b.id}" class="tapa" data-tapa="${b.hayTapa?b.id:''}" aria-label="Abrir">${b.hayTapa?'':tapaDibujada(b)}</a>
+ <div class="info"><h2 data-nt>${esc(b.titulo)}</h2><span class="chip">${b.estado}</span>
+ <span class="m" data-nt>${esc(Object.keys(b.paginas[0]?.texto||{}).join(', ')||b.idiomas||'')} · ${esc(b.edad||'')}</span><span class="m">Editado ${fecha(b.actualizado)}${b.sinNube?' · ⚠️ sin nube':''}</span>
  <div class="prog"><i style="width:${b.avance}%"></i></div>
  <a class="b" href="#libro/${b.id}">${b.listo?'ABRIR':'CONTINUAR'}</a><div class="fila"><button class="s" data-l="duplicar" data-id="${b.id}">Duplicar</button><button class="s" data-l="borrar" data-id="${b.id}">Eliminar</button></div></div></article>`;
 async function portadas(bs){
@@ -80,13 +90,14 @@ const VISTAS={
   const dif=(s)=>s[4][1]?`${s[5][1]-s[4][1]>=0?'+':''}${s[5][1]-s[4][1]} vs. mes anterior`:'este mes: '+s[5][1];
   const k=(i,n,t,d)=>`<div class="kpi">${ic(i)}<b data-n="${n}">${n}</b>${t}<small class="m">${d}</small></div>`;
   const listos=bs.filter(b=>b.listo||b.pdf).length;
-  return{html:`<div class="hero"><small>${new Date().toLocaleDateString('es',{weekday:'long',day:'numeric',month:'long'})}</small><h1>${hola}${nombre()?', '+esc(nombre()):''}</h1><small>${bs.length?'Tienes '+(bs.length-listos)+' libro(s) en producción.':'Empieza tu primer libro.'}</small><br><a class="b" href="#crear">Nuevo libro</a></div>
+  return{html:`<div class="hero"><small>${new Date().toLocaleDateString(LOC,{weekday:'long',day:'numeric',month:'long'})}</small><h1>${hola}${nombre()?', '+esc(nombre()):''}</h1><small>${bs.length?'Tienes '+(bs.length-listos)+' libro(s) en producción.':'Empieza tu primer libro.'}</small><br><a class="b" href="#crear">Nuevo libro</a></div>
+  ${bs.length?`<div class="card"><h2>Tus proyectos recientes</h2><div class="estante">${bs.slice(0,6).map(b=>`<a href="#libro/${b.id}" class="tapa mini" data-tapa="${b.hayTapa?b.id:''}">${b.hayTapa?'':tapaDibujada(b)}</a>`).join('')}</div><a class="b s" href="#libros">Abrir la biblioteca</a></div>`:''}
   <div class="kpis">${k('libros',bs.length,'Libros creados',dif(libros))}${k('produccion',bs.length-listos,'En producción','sin PDF final')}${k('publicacion',listos,'Terminados','con PDF validado')}
   ${k('imagen',bs.reduce((a,b)=>a+b.hechas,0),'Ilustraciones','guardadas en tus libros')}${k('creditos',saldo??'–','Créditos',saldo==null?'sin activar':'disponibles')}${k('crear',libros[5][1],'Producción del mes','libros nuevos')}</div>
-  ${bs[0]?`<div class="card"><h2>Continuar</h2><p>${esc(bs[0].titulo)} · ${bs[0].estado}</p><div class="prog"><i style="width:${bs[0].avance}%"></i></div><a class="b" href="#libro/${bs[0].id}">Seguir trabajando</a></div>`:''}
+  ${bs[0]?`<div class="card"><h2>Continuar</h2><p><span data-nt>${esc(bs[0].titulo)}</span> · <span>${bs[0].estado}</span></p><div class="prog"><i style="width:${bs[0].avance}%"></i></div><a class="b" href="#libro/${bs[0].id}">Seguir trabajando</a></div>`:''}
   <div class="dos">${barras('Libros creados',libros,'libros')}${barras('Ilustraciones por mes',dib,'ilustraciones')}${barras('Consumo de créditos',meses((mov||[]).filter(m=>m.estado==='cobrado').map(m=>[m.creado,m.costo])),'créditos')}${dona(bs)}</div>
-  <div class="card"><h2>Actividad reciente</h2>${bs.length?`<ul class="pasos">${bs.slice(0,5).map(b=>`<li><a href="#libro/${b.id}">${esc(b.titulo)}</a><small class="m">${b.estado}<br>${fecha(b.actualizado)}</small></li>`).join('')}</ul>`:'<div class="vacio">Sin actividad todavía.</div>'}</div>
-  <div class="fila"><a class="b s" href="#libros">Mis libros</a><a class="b s" href="#publicacion">Mis archivos</a><a class="b s" href="#creditos">Créditos</a></div>`,bs};
+  <div class="card"><h2>Actividad reciente</h2>${bs.length?`<ul class="pasos">${bs.slice(0,5).map(b=>`<li><a data-nt href="#libro/${b.id}">${esc(b.titulo)}</a><small class="m">${b.estado}<br>${fecha(b.actualizado)}</small></li>`).join('')}</ul>`:'<div class="vacio">Sin actividad todavía.</div>'}</div>
+  <div class="fila"><a class="b s" href="#libros">Biblioteca</a><a class="b s" href="#publicacion">Mis archivos</a><a class="b s" href="#creditos">Créditos</a></div>`,bs};
  },
  async libros(){
   if(!sincronizado&&S.ses){sincronizado=true;sincronizar().then(()=>{if(view()==='libros'&&!document.activeElement?.matches('input,select'))render()}).catch(()=>sincronizado=false)}
@@ -106,15 +117,15 @@ const VISTAS={
  },
  async produccion(){
   const{bs}=await datos();
-  return{html:`<h1>Producción</h1>${bs.map(b=>{const i=b.etapas.findIndex(e=>!e.ok),s=b.etapas[i];return`<div class="card"><h2>${esc(b.titulo)}</h2><div class="prog"><i style="width:${b.avance}%"></i></div><p class="m">${s?`Siguiente: ${s.t}${s.det?' · '+s.det:''}`:'Todas las etapas completas'}</p>
-  <details><summary>Ver las 10 etapas</summary><ol class="pasos">${b.etapas.map((e,i)=>`<li class="${e.ok?'hecho':''}"><em>${e.ok?'✓':i+1}</em>${e.t}<small class="m">${e.det||(e.ok?'Hecho':'Pendiente')}</small></li>`).join('')}</ol></details>
+  return{html:`<h1>Producción</h1>${bs.map(b=>{const i=b.etapas.findIndex(e=>!e.ok),s=b.etapas[i];return`<div class="card"><h2 data-nt>${esc(b.titulo)}</h2><div class="prog"><i style="width:${b.avance}%"></i></div><p class="m">${s?`Siguiente: ${s.t}${s.det?' · '+s.det:''}`:'Todas las etapas completas'}</p>
+  <details><summary>Ver las 9 etapas</summary><ol class="pasos">${b.etapas.map((e,i)=>`<li class="${e.ok?'hecho':''}"><em>${e.ok?'✓':i+1}</em>${e.t}<small class="m">${e.det||(e.ok?'Hecho':e.espera?'Necesita aprobación':'Pendiente')}</small></li>`).join('')}</ol></details>
   <button data-p="ir" data-id="${b.id}" data-t="${s?.pest||'pdf'}">${s?'Continuar':'Revisar'}</button></div>`}).join('')||'<div class="vacio">No hay libros en producción.<br><a class="b" href="#crear">Crear libro</a></div>'}`};
  },
  async publicacion(){
   const{bs,ks}=await datos();
-  return{html:`<h1>Publicación</h1><p class="m">Amazon no se publica desde aquí: tú subes los archivos en KDP.</p>${bs.map(b=>`<div class="card"><h2>${esc(b.titulo)}</h2><span class="chip">${b.pdf?(b.val?.length?'Validado con advertencias':'Validado'):'No está listo para imprimir'}</span>
-  <p class="m">${esc(b.subtitulo||'')}<br>${esc(Object.keys(b.paginas[0]?.texto||{}).join(', '))} · ${esc(b.edad||'')} · ${b.formato.replace('x',' × ')} · ${nPag(b)} páginas</p>
-  <details><summary>Descripción, palabras clave y categorías</summary><p>${esc(b.descripcion||'')}</p><p>${esc((b.claves||[]).join(', '))}</p><p>${esc((b.categorias||[]).join(', '))}</p></details>
+  return{html:`<h1>Publicación</h1><p class="m">Amazon no se publica desde aquí: tú subes los archivos en KDP.</p>${bs.map(b=>`<div class="card"><h2 data-nt>${esc(b.titulo)}</h2><span class="chip">${b.pdf?(b.val?.length?'Validado con advertencias':'Validado'):'No está listo para imprimir'}</span>
+  <p class="m"><span data-nt>${esc(b.subtitulo||'')}</span><br><span data-nt>${esc(Object.keys(b.paginas[0]?.texto||{}).join(', '))} · ${esc(b.edad||'')}</span><br><span>${b.formato.replace('x',' × ')} · ${nPag(b)} páginas</span></p>
+  <details><summary>Descripción, palabras clave y categorías</summary><div data-nt><p>${esc(b.descripcion||'')}</p><p>${esc((b.claves||[]).join(', '))}</p><p>${esc((b.categorias||[]).join(', '))}</p></div></details>
   <div class="fila">${['interior.pdf','portada.pdf'].filter(n=>ks.has(`pdf:${b.id}/${n}`)).map(n=>`<button data-p="archivo" data-id="${b.id}" data-n="${n}">⬇️ ${n}</button>`).join('')}</div>
   <button class="s" data-p="ir" data-id="${b.id}" data-t="pdf">${b.pdf?'Ver y copiar datos':'Preparar archivos'}</button></div>`).join('')||'<div class="vacio">Aquí aparecerán tus archivos finales.</div>'}
   <a class="b" target="_blank" rel="noopener" href="https://kdp.amazon.com/bookshelf">Abrir KDP</a><a class="b s" target="_blank" rel="noopener" href="https://kdp.amazon.com/en_US/help">Ayuda oficial de KDP</a>`};
@@ -144,7 +155,7 @@ function marco(v,bs){
  let nav=$('.nav');if(!nav){nav=document.createElement('nav');nav.className='nav';document.body.append(nav)}
  nav.innerHTML=MENU.map(([h,t,i])=>`<a href="#${h}" ${act(h)}>${ic(i)}<span>${t}</span></a>`).join('')+EXTRA.map(([h,t,i])=>`<a class="extra" href="#${h}" ${act(h)}>${ic(i)}<span>${t}</span></a>`).join('')+'<button data-p="plegar" aria-label="Contraer menú">⇔</button>';
  const a=avisos(bs||[]),barra=document.createElement('div');barra.className='barra';
- barra.innerHTML=`<span class="marca">EDITORIAL</span><button class="ico" data-p="avisos" aria-label="Notificaciones">${ic('campana')}${a.length?'<i class="punto"></i>':''}</button><a class="ico" href="#perfil" aria-label="Perfil">${ic('perfil')}</a><button class="ico" data-p="ayuda" aria-label="Ayuda">${ic('ayuda')}</button>`;
+ barra.innerHTML=`<span class="marca"><img src="icono.svg" alt="">EDITORIAL</span><button class="ico" data-p="idioma" data-nt aria-label="Language / Idioma">${S.lang==='en'?'ES':'EN'}</button><button class="ico" data-p="avisos" aria-label="Notificaciones">${ic('campana')}${a.length?'<i class="punto"></i>':''}</button><a class="ico" href="#perfil" aria-label="Perfil">${ic('perfil')}</a><button class="ico" data-p="ayuda" aria-label="Ayuda">${ic('ayuda')}</button>`;
  barra.dataset.avisos=JSON.stringify(a);$('#app').prepend(barra);
 }
 let turno=0;
@@ -170,12 +181,14 @@ const AYUDA={'':'Este es tu resumen. Toca “Nuevo libro” para empezar.',libro
 const ayudaPasos=help;
 document.addEventListener('click',async e=>{
  const el=e.target.closest('[data-p]');if(!el)return;const{p,id,n,t}=el.dataset;
- if(p==='ayuda'){const v=view();if(SV[v])ayudaPasos();else show(`<h2>Ayuda</h2><p>${v.startsWith('libro/')?'Contenido: texto y orden. Dibujos: generar y aprobar. Diseño: tamaño y papel. PDF: crear, revisar y descargar. Los cambios se guardan solos.':AYUDA[v]||AYUDA['']}</p>`)}
+ if(p==='ayuda'){const v=view();if(SV[v])ayudaPasos();else show(`<h2>Ayuda</h2><p>${v.startsWith('libro/')?'Libro: pasa las hojas y edita. Texto y Dibujos: aprueba cada página. Personajes: crea una referencia. PDF: crea y revisa. Los cambios se guardan solos.':AYUDA[v]||AYUDA['']}</p>`)}
  if(p==='avisos'){const a=JSON.parse($('.barra').dataset.avisos);show(`<h2>Notificaciones</h2>${a.map(([t,h])=>`<a class="b s" data-a="close" href="${esc(h)}">${esc(t)}</a>`).join('')||'<p class="m">Nada requiere tu atención.</p>'}`)}
  if(p==='dato')el.closest('.card').querySelector('[data-dato]').textContent=t;
  if(p==='vista'){S.lista=!S.lista;save();render()}
  if(p==='plegar'){S.plegado=!S.plegado;save();document.body.classList.toggle('plegado',S.plegado)}
  if(p==='ir'){pest=t;location.hash='libro/'+id}
+ if(p==='etapa'){pest=t;await cola;render()}
+ if(p==='idioma'){S.lang=S.lang==='en'?'es':'en';save();location.reload()}
  if(p==='archivo'){const x=await get(`pdf:${id}/${n}`);if(x)compartir(x,n)}
 });
 document.addEventListener('input',async e=>{if(e.target.id==='q'){filtro.q=e.target.value;const{bs}=await datos();$('#rej').innerHTML=listaLibros(bs);portadas(bs)}});
